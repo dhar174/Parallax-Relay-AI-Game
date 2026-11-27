@@ -49,6 +49,13 @@ class Settings(BaseModel):
                    max_estimated_cost_usd=None)
 
 
+_LIVE_PROFILE_SETTINGS = {
+    'dev-bridge-live-v1': Settings(),
+    'dev-bridge-live-v2': Settings(max_windows=7, communication_rounds=1, max_calls=42),
+}
+LIVE_PROFILE_NAMES = tuple(_LIVE_PROFILE_SETTINGS)
+
+
 class Player(BaseModel):
     model_config = ConfigDict(extra='forbid', frozen=True, strict=True)
     provider: Literal['openai', 'gemini']
@@ -67,7 +74,7 @@ class Player(BaseModel):
 
 class Profile(BaseModel):
     model_config = ConfigDict(extra='forbid', frozen=True, strict=True)
-    name: Literal['dev-bridge-live-v1']
+    name: str
     prices_verified_date: str
     settings: Settings
     players: dict[str, Player]
@@ -76,8 +83,9 @@ class Profile(BaseModel):
     def check_roles_and_caps(self):
         if set(self.players) != set(ROLES):
             raise ValueError('Exactly three active roles are required')
-        if self.settings != Settings():
-            raise ValueError('Live proposal limits do not match the approved profile')
+        expected_settings = _LIVE_PROFILE_SETTINGS.get(self.name)
+        if expected_settings is None or self.settings != expected_settings:
+            raise ValueError('Live proposal limits do not match the named profile')
         expected = {'SPECTRA': ('openai', 'gpt-6-luna'), 'PYRA': ('openai', 'gpt-6-luna'),
                     'FLUX': ('gemini', 'gemini-3.5-flash-lite')}
         if any((self.players[r].provider, self.players[r].model) != expected[r] for r in ROLES):
@@ -89,14 +97,18 @@ class Profile(BaseModel):
         return {role: player.pricing for role, player in self.players.items()}
 
 
-_PROFILE_PATH = Path(__file__).resolve().parents[2] / 'configs' / 'realtime_dev_bridge_live_v1.json'
+_PROFILE_DIR = Path(__file__).resolve().parents[2] / 'configs'
 
 
 def load_profile(name: str) -> Profile:
-    if name != 'dev-bridge-live-v1':
+    if name not in _LIVE_PROFILE_SETTINGS:
         raise ConfigError('Unknown real-time profile')
+    path = _PROFILE_DIR / f"realtime_{name.replace('-', '_')}.json"
     try:
-        return Profile.model_validate_json(_PROFILE_PATH.read_text(encoding='utf-8'))
+        profile = Profile.model_validate_json(path.read_text(encoding='utf-8'))
+        if profile.name != name:
+            raise ValueError('Profile name does not match the requested profile')
+        return profile
     except (OSError, UnicodeError, ValidationError, ValueError):
         raise ConfigError('Invalid or unavailable real-time profile') from None
 
@@ -110,7 +122,7 @@ def describe_profile(profile: Profile) -> dict:
                                'pricing': p.pricing.model_dump(), 'model_url': p.model_url,
                                'pricing_url': p.pricing_url} for role, p in profile.players.items()},
             'estimated_cost_is_not_billing_cap': True,
-            'live_command': 'python -m parallax_relay.realtime --live --profile dev-bridge-live-v1'}
+            'live_command': f'python -m parallax_relay.realtime --live --profile {profile.name}'}
 
 
 def make_live_agents(profile: Profile, environ: Mapping[str, str] | None = None) -> dict[str, HTTPAgent]:

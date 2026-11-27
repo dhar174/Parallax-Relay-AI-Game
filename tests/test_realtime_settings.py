@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import sys
 import unittest
@@ -6,6 +8,7 @@ from unittest.mock import patch
 from pydantic import ValidationError
 
 from parallax_relay.config import ConfigError
+from parallax_relay.realtime import __main__ as cli
 from parallax_relay.realtime.settings import Settings, describe_profile, load_profile, make_live_agents
 from parallax_relay.realtime.supervise import supervise_command
 
@@ -31,6 +34,51 @@ class SettingsTests(unittest.TestCase):
                 Settings(**values)
         with self.assertRaises(ConfigError):
             load_profile('../not-a-profile')
+
+    def test_v2_only_changes_windows_rounds_and_attempt_cap(self):
+        original = load_profile('dev-bridge-live-v1')
+        recovery = load_profile('dev-bridge-live-v2')
+        self.assertEqual(recovery.settings.model_dump(), {
+            **original.settings.model_dump(), 'max_windows': 7,
+            'communication_rounds': 1, 'max_calls': 42,
+        })
+        self.assertEqual(recovery.players, original.players)
+        self.assertEqual(recovery.prices_verified_date, original.prices_verified_date)
+
+    def test_loader_rejects_valid_profile_under_wrong_name_and_changed_caps(self):
+        original = load_profile('dev-bridge-live-v1')
+        recovery = load_profile('dev-bridge-live-v2')
+        for altered in (original, recovery.model_copy(update={
+            'settings': recovery.settings.model_copy(update={'max_calls': 43}),
+        })):
+            with (self.subTest(profile=altered.name, max_calls=altered.settings.max_calls),
+                  patch('parallax_relay.realtime.settings.Path.read_text', return_value=altered.model_dump_json()),
+                  self.assertRaises(ConfigError)):
+                load_profile('dev-bridge-live-v2')
+
+    def test_v2_preflight_reserves_opening_phase_without_starting_calls(self):
+        output = StringIO()
+        with (patch('parallax_relay.realtime.settings.HTTPAgent') as http_agent,
+              patch.object(cli, 'supervise_command') as supervisor, redirect_stdout(output)):
+            self.assertEqual(cli.main(['--profile', 'dev-bridge-live-v2', '--check']), 0)
+        http_agent.assert_not_called()
+        supervisor.assert_not_called()
+        receipt = json.loads(output.getvalue())
+        self.assertEqual(receipt['name'], 'dev-bridge-live-v2')
+        self.assertEqual(receipt['settings'], load_profile('dev-bridge-live-v2').settings.model_dump())
+        self.assertEqual(receipt['calls_started'], 0)
+        self.assertGreater(float(receipt['first_phase_reserved_usd']), 0)
+        self.assertGreater(float(receipt['headroom_after_first_reservation_usd']), 0)
+        self.assertEqual(receipt['live_command'],
+                         'python -m parallax_relay.realtime --live --profile dev-bridge-live-v2')
+
+    def test_live_cli_rejects_an_unknown_profile_and_limit_overrides(self):
+        for selection in (['--profile', 'unknown'], ['--profile', 'dev-bridge-live-v2', '--windows', '8']):
+            with (self.subTest(selection=selection), patch.object(cli, 'supervise_command') as supervisor,
+                  redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error):
+                cli.main(['--live', *selection])
+            self.assertEqual(error.exception.code, 2)
+            supervisor.assert_not_called()
 
     def test_offline_timing_defaults_by_mode(self):
         for mode, expected in (

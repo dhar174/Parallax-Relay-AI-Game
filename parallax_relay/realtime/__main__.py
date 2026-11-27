@@ -23,7 +23,7 @@ from .observations import observe
 from .physics import initial_world
 from .recovery import interruption_receipt, save_receipt
 from .server import SpectatorServer, serve
-from .settings import Settings, describe_profile, load_profile
+from .settings import LIVE_PROFILE_NAMES, Settings, describe_profile, load_profile
 from .supervise import supervise_command
 from .wire import make_request
 
@@ -126,7 +126,7 @@ def main(argv=None):
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--live', action='store_true')
     mode.add_argument('--verify-record', type=Path, metavar='DIRECTORY')
-    parser.add_argument('--profile', choices=('dev-bridge-live-v1',))
+    parser.add_argument('--profile', choices=LIVE_PROFILE_NAMES)
     parser.add_argument('--spectate', action='store_true', help='Wait for Start in the interactive loopback viewer.')
     parser.add_argument('--out', type=Path, help='Fresh recording directory.')
     parser.add_argument('--clock', dest='clock_mode', choices=('freeze', 'continue'))

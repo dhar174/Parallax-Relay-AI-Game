@@ -187,18 +187,23 @@ reservation for the opening broadcast, remaining estimated headroom, and the
 proposed launch command. It uses the local proposal and makes no provider calls.
 
 ```bash
-python -m parallax_relay.realtime --profile dev-bridge-live-v1 --check
+python -m parallax_relay.realtime --profile dev-bridge-live-v2 --check
 ```
 
 | Setting | Proposed value |
 |---|---|
 | SPECTRA and PYRA | Independent OpenAI `gpt-6-luna` contexts |
 | FLUX | Gemini `gemini-3.5-flash-lite` |
-| Windows | At most four, 120 ticks each, at 60 Hz |
-| Provider attempts | At most 36, one per role in each of three phases per window |
+| Windows | At most seven, 120 ticks each, at 60 Hz |
+| Discussion | Broadcast then commit, with physics frozen during both phases |
+| Provider attempts | At most 42, one per role per phase, with no retries |
 | Time | 20 seconds per phase, 240 seconds total, with up to five seconds of cooperative cleanup |
 | Token limits for accounting | 4,096 output tokens and an 8,192 image-token reserve per attempt |
 | Spend estimate | $1.00 maximum local estimate. Provider billing can differ. |
+
+The `dev-bridge-live-v1` profile is still available for the original four-window,
+36-attempt configuration with broadcast, negotiation, and commitment. In v2, the
+overall deadline or budget can end the match before the seventh window.
 
 The standard list rates checked on November 20 are $0.10 input and $0.50 output
 per million tokens for Luna, and $0.30 input and $2.50 output per million for
@@ -207,9 +212,12 @@ authorized run. [OpenAI model and pricing](https://developers.openai.com/api/doc
 · [Google standard pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
 
 The initial latency target is at least 90% of attempts within 15 seconds.
-In the historical-delay offline rehearsal, 24 of 27 attempts finished within
+In the original historical-delay offline rehearsal, 24 of 27 attempts finished within
 15 seconds (88.9%), below the 90% target. Each discussion and action cycle
 took roughly 23–25 seconds. [Development-room timing trials](verification/2026-11-20-realtime-playtest.md)
+
+The v2 offline rehearsal reproduced FLUX's fourth-window rejection and reached
+team extraction in window seven. [November 25 v2 verification](verification/2026-11-25-raised-span-live-v2.md)
 
 Any provider invocation requires separate explicit approval for one paid run
 with this roster and these bounds. Revalidate model availability and the dated

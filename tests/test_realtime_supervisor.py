@@ -168,7 +168,10 @@ class SupervisionTests(unittest.TestCase):
             out = Path(temp) / 'match'
             def inert_launcher(argv, **options):
                 self.assertTrue(options['control_pipe'])
+                self.assertEqual(options['timeout_seconds'], 240.0)
+                self.assertEqual(options['cleanup_seconds'], 5.0)
                 self.assertEqual(options['outer_deadline'], 340.0)
+                self.assertEqual(argv[-4], 'dev-bridge-live-v2')
                 self.assertEqual(float(argv[-3]), options['outer_deadline'])
                 self.assertEqual(argv[-2], str(out))
                 journal = Journal(out, run_id=argv[-1])
@@ -179,7 +182,7 @@ class SupervisionTests(unittest.TestCase):
             output = StringIO()
             with (patch.object(cli, 'supervise_command', side_effect=inert_launcher),
                   patch.object(cli, 'monotonic', return_value=100.0), redirect_stdout(output)):
-                code = cli.main(['--live', '--profile', 'dev-bridge-live-v1', '--out', str(out)])
+                code = cli.main(['--live', '--profile', 'dev-bridge-live-v2', '--out', str(out)])
             self.assertEqual(code, 130)
             published = json.loads(output.getvalue())
             self.assertEqual(published['supervision']['checkpoint']['last_journaled_tick'], 0)
@@ -188,11 +191,14 @@ class SupervisionTests(unittest.TestCase):
 
     def test_child_uses_shared_deadline_and_rejects_malformed_arguments(self):
         run_id = str(uuid4())
-        argv = ['worker', 'dev-bridge-live-v1', '101.0', 'match', run_id]
+        argv = ['worker', 'dev-bridge-live-v2', '101.0', 'match', run_id]
         with (patch.object(cli, 'monotonic', return_value=100.0),
               patch.object(cli, '_run', return_value=0) as run):
             with patch.object(sys, 'argv', argv):
                 self.assertEqual(cli._live_child(), 0)
+            _, mode, settings, profile, spectate = run.call_args.args
+            self.assertEqual((mode, profile.name, spectate), ('live', 'dev-bridge-live-v2', True))
+            self.assertEqual((settings.max_windows, settings.communication_rounds, settings.max_calls), (7, 1, 42))
             self.assertEqual(run.call_args.kwargs, {'run_id': run_id, 'outer_deadline': 101.0})
             run.reset_mock()
             for text in ('nan', 'inf', 'invalid', '341.0'):

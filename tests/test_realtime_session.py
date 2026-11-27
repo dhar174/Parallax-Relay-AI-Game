@@ -117,7 +117,7 @@ class RealtimeSessionTests(unittest.IsolatedAsyncioTestCase):
             make_clients.assert_not_called()
 
     async def test_live_session_obeys_supervisor_cutoff_before_opening_a_window(self):
-        profile = load_profile('dev-bridge-live-v1')
+        profile = load_profile('dev-bridge-live-v2')
         deadline = time.monotonic() - 1
         session = await asyncio.to_thread(driver.Session, self.out, 'live', profile.settings,
                                           profile=profile, outer_deadline=deadline)
