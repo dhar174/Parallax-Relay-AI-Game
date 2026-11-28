@@ -56,6 +56,35 @@ class SettingsTests(unittest.TestCase):
                   self.assertRaises(ConfigError)):
                 load_profile('dev-bridge-live-v2')
 
+    def test_hydrogen_presets_pin_flux_and_keep_v2_limits_and_teammates(self):
+        baseline = load_profile('dev-bridge-live-v2')
+        self.assertIsNone(baseline.players['FLUX'].thinking_level)
+        for name, level in (('dev-bridge-hydrogen-v2', 'low'), ('dev-bridge-hydrogen-medium-v2', 'medium')):
+            with self.subTest(name=name):
+                profile = load_profile(name)
+                self.assertEqual(profile.settings, baseline.settings)
+                self.assertEqual(profile.players['SPECTRA'], baseline.players['SPECTRA'])
+                self.assertEqual(profile.players['PYRA'], baseline.players['PYRA'])
+                flux = profile.players['FLUX']
+                self.assertEqual((flux.provider, flux.model, flux.thinking_level), ('gemini', 'gemini-4-hydrogen', level))
+                self.assertEqual((flux.pricing.input_per_million, flux.pricing.output_per_million), (1.5, 7.5))
+                receipt = cli.check_profile(profile)
+                self.assertEqual(receipt['players']['FLUX']['thinking_level'], level)
+                self.assertNotIn('thinking_level', receipt['players']['SPECTRA'])
+                self.assertNotIn('api_key_env', json.dumps(receipt))
+                self.assertEqual(receipt['calls_started'], 0)
+                self.assertGreater(float(receipt['headroom_after_first_reservation_usd']), 0)
+
+    def test_hydrogen_cannot_silently_change_the_model_or_thinking_level(self):
+        profile = load_profile('dev-bridge-hydrogen-v2')
+        for changes in ({'thinking_level': None}, {'thinking_level': 'medium'}, {'model': 'gemini-3.5-flash-lite'}):
+            altered = profile.model_dump()
+            altered['players']['FLUX'].update(changes)
+            with (self.subTest(changes=changes),
+                  patch('parallax_relay.realtime.settings.Path.read_text', return_value=json.dumps(altered)),
+                  self.assertRaises(ConfigError)):
+                load_profile(profile.name)
+
     def test_v2_preflight_reserves_opening_phase_without_starting_calls(self):
         output = StringIO()
         with (patch('parallax_relay.realtime.settings.HTTPAgent') as http_agent,

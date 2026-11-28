@@ -13,6 +13,8 @@ including dialogue, phase transitions and committed simulation samples.
 `feeds/` contains the PNGs sampled for each role and window.
 `private.jsonl` holds the effective settings, room and contract identities,
 host-assigned input sources, and private role and accounting records.
+For a profile with explicit Gemini thinking, its role source also records the
+selected `thinking_level`. Other and older sources may omit the field.
 `simulation.jsonl` holds the accepted schedule and state hashes for deterministic
 replay. `result.json` reports the final stop reason and completion state.
 

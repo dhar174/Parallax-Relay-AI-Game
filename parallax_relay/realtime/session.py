@@ -89,7 +89,10 @@ class Session:
     def _source(self, role):
         if self.profile:
             player = self.profile.players[role]
-            return {'source': 'live_model', 'provider': player.provider, 'model': player.model}
+            source = {'source': 'live_model', 'provider': player.provider, 'model': player.model}
+            if player.thinking_level is not None:
+                source['thinking_level'] = player.thinking_level
+            return source
         if self.mode == 'test':
             from .fixture_transport import FIXTURE_ROSTER
             provider, model = FIXTURE_ROSTER[role]

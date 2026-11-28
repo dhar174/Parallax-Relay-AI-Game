@@ -205,6 +205,19 @@ The `dev-bridge-live-v1` profile is still available for the original four-window
 36-attempt configuration with broadcast, negotiation, and commitment. In v2, the
 overall deadline or budget can end the match before the seventh window.
 
+The separate `dev-bridge-hydrogen-v2` profile selects Gemini 4 Hydrogen for
+FLUX with low thinking. `dev-bridge-hydrogen-medium-v2` is the explicit
+alternative if low thinking proves inadequate. Both use the v2 limits and
+keep SPECTRA and PYRA on independent Luna contexts. Each match uses the
+selected level throughout. Hydrogen's Standard rates are $1.50 input and $7.50
+output per million tokens, including thinking on the output side.
+[Google's Hydrogen rates](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen)
+
+```bash
+python -m parallax_relay.realtime --profile dev-bridge-hydrogen-v2 --check
+python -m parallax_relay.realtime --profile dev-bridge-hydrogen-medium-v2 --check
+```
+
 The standard list rates checked on November 20 are $0.10 input and $0.50 output
 per million tokens for Luna, and $0.30 input and $2.50 output per million for
 Flash-Lite. Project access and acceptance of this exact game schema require the

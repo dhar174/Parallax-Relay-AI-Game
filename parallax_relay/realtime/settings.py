@@ -49,11 +49,15 @@ class Settings(BaseModel):
                    max_estimated_cost_usd=None)
 
 
-_LIVE_PROFILE_SETTINGS = {
-    'dev-bridge-live-v1': Settings(),
-    'dev-bridge-live-v2': Settings(max_windows=7, communication_rounds=1, max_calls=42),
+_V2_SETTINGS = Settings(max_windows=7, communication_rounds=1, max_calls=42)
+# Each name fixes the limits, FLUX model, and requested thinking level.
+_LIVE_PROFILES = {
+    'dev-bridge-live-v1': (Settings(), 'gemini-3.5-flash-lite', None),
+    'dev-bridge-live-v2': (_V2_SETTINGS, 'gemini-3.5-flash-lite', None),
+    'dev-bridge-hydrogen-v2': (_V2_SETTINGS, 'gemini-4-hydrogen', 'low'),
+    'dev-bridge-hydrogen-medium-v2': (_V2_SETTINGS, 'gemini-4-hydrogen', 'medium'),
 }
-LIVE_PROFILE_NAMES = tuple(_LIVE_PROFILE_SETTINGS)
+LIVE_PROFILE_NAMES = tuple(_LIVE_PROFILES)
 
 
 class Player(BaseModel):
@@ -64,6 +68,7 @@ class Player(BaseModel):
     pricing: Rates
     model_url: str
     pricing_url: str
+    thinking_level: Literal['low', 'medium'] | None = None
 
     @model_validator(mode='after')
     def check_key_name(self):
@@ -83,12 +88,14 @@ class Profile(BaseModel):
     def check_roles_and_caps(self):
         if set(self.players) != set(ROLES):
             raise ValueError('Exactly three active roles are required')
-        expected_settings = _LIVE_PROFILE_SETTINGS.get(self.name)
-        if expected_settings is None or self.settings != expected_settings:
+        preset = _LIVE_PROFILES.get(self.name)
+        if preset is None or self.settings != preset[0]:
             raise ValueError('Live proposal limits do not match the named profile')
-        expected = {'SPECTRA': ('openai', 'gpt-6-luna'), 'PYRA': ('openai', 'gpt-6-luna'),
-                    'FLUX': ('gemini', 'gemini-3.5-flash-lite')}
-        if any((self.players[r].provider, self.players[r].model) != expected[r] for r in ROLES):
+        _, flux_model, flux_thinking = preset
+        expected = {'SPECTRA': ('openai', 'gpt-6-luna', None), 'PYRA': ('openai', 'gpt-6-luna', None),
+                    'FLUX': ('gemini', flux_model, flux_thinking)}
+        if any((player.provider, player.model, player.thinking_level) != expected[role]
+               for role, player in self.players.items()):
             raise ValueError('Live proposal roster does not match the approved profile')
         return self
 
@@ -101,7 +108,7 @@ _PROFILE_DIR = Path(__file__).resolve().parents[2] / 'configs'
 
 
 def load_profile(name: str) -> Profile:
-    if name not in _LIVE_PROFILE_SETTINGS:
+    if name not in _LIVE_PROFILES:
         raise ConfigError('Unknown real-time profile')
     path = _PROFILE_DIR / f"realtime_{name.replace('-', '_')}.json"
     try:
@@ -119,8 +126,9 @@ def describe_profile(profile: Profile) -> dict:
             'prices_require_revalidation': True,
             'settings': profile.settings.model_dump(),
             'players': {role: {'provider': p.provider, 'model': p.model,
-                               'pricing': p.pricing.model_dump(), 'model_url': p.model_url,
-                               'pricing_url': p.pricing_url} for role, p in profile.players.items()},
+                               'pricing': p.pricing.model_dump(), 'model_url': p.model_url, 'pricing_url': p.pricing_url,
+                               **({'thinking_level': p.thinking_level} if p.thinking_level is not None else {})}
+                        for role, p in profile.players.items()},
             'estimated_cost_is_not_billing_cap': True,
             'live_command': f'python -m parallax_relay.realtime --live --profile {profile.name}'}
 
@@ -135,5 +143,5 @@ def make_live_agents(profile: Profile, environ: Mapping[str, str] | None = None)
             raise ConfigError('Missing or invalid live provider credential')
         keys[player.api_key_env] = key
     return {role: HTTPAgent(p.provider, p.model, keys[p.api_key_env],
-                            timeout_seconds=profile.settings.phase_timeout_seconds)
+                            timeout_seconds=profile.settings.phase_timeout_seconds, thinking_level=p.thinking_level)
             for role, p in profile.players.items()}
