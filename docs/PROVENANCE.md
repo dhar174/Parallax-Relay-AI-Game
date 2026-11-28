@@ -31,7 +31,11 @@ source marker identifies the checkout revision only. A clean local commit
 provides a reproducible source revision for a later demonstration.
 
 Each private `attempt_started` durably records its host-issued ID and quote
-before dispatch. A corresponding private `attempt` settles it. When the
+before dispatch. A corresponding private `attempt` settles it. If the commit
+validator rejects the plan, the attempt also carries a host-generated
+`plan_rejection` reason and, where applicable, bounded totals and limits.
+Older records omit this field. The spectator journal keeps the generic
+disposition, and raw rejected replies stay out of the recording. When the
 supervised launcher is interrupted or hits its wall deadline, the parent
 writes a sibling `*.supervision-<run-id>.json` receipt. It reports the last
 contiguous journaled tick and outstanding quotes from its own run. Partial

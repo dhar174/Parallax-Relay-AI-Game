@@ -26,6 +26,14 @@ class RealtimeObservationTests(unittest.TestCase):
     def view(self, role, window=1, **kwargs):
         return observe(self.world, role, window, self.settings, **kwargs)
 
+    def test_flux_objective_prioritizes_extraction_over_the_optional_cell(self):
+        goal = self.view('FLUX').hud['your_objective']
+        self.assertLess(goal.index('prioritize getting grounded at extraction'), goal.index('energy cell'))
+        self.assertIn('optional', goal)
+        self.assertIn('Skip it if collecting it would delay team extraction.', goal)
+        self.assertNotIn('energy cell', self.view('PYRA').hud['your_objective'])
+        self.assertNotIn('energy cell', self.view('SPECTRA').hud['your_objective'])
+
     def test_quantization_bounds_and_all_half_tile_ties(self):
         tile = physics.TILE
         last = initial_schematic('split_span').room.width - 1

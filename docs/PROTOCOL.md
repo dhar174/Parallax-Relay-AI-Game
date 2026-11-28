@@ -12,6 +12,14 @@ jumps. Private notes, hidden sensor facts, sealed plans and spectator readiness
 are outside the shared player context. Speech intentionally published by a role
 becomes public.
 
+In `realtime-player-v2`, `your_previous_commit_rejection` is null or reports the
+validator's reason for rejecting that role's plan in the previous window. The
+host supplies `actual` and `limit` for command count, duration, and action
+points. The same feedback is available in every phase of the next window, even
+with history disabled, and expires after that window. Rejection diagnostics
+contain no model text and travel only to the role that submitted the plan.
+FLUX's role objective puts grounded team extraction ahead of the optional cell.
+
 Broadcast and negotiate carry public messages. Commit carries commands and
 private notes. Every reply echoes the request ID and window assigned by the
 host. The command objects use the keys `kind`, `direction`, `ticks`, and

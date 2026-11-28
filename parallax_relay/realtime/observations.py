@@ -17,7 +17,8 @@ _SCHEMATIC = get_room('split_span')
 _GOALS = {
     'SPECTRA': 'Recover the memory shard that your optical sensor marks.',
     'PYRA': 'Read the thermal ring and vent the motor when it needs cooling.',
-    'FLUX': 'Power the bridge and recover the optional energy cell on your circuit display.',
+    'FLUX': 'Power the bridge, then prioritize getting grounded at extraction. '
+            'The energy cell on your circuit display is optional. Skip it if collecting it would delay team extraction.',
 }
 _MOTION = {
     'takeoff': 'You jumped.', 'landing': 'You landed.',

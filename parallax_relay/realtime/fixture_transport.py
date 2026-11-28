@@ -18,7 +18,7 @@ import httpx
 from ..protocol import Observation, Phase, ROLES
 from ..providers import HTTPAgent
 from .players import ReactiveAgent
-from .wire import PHASES, make_request
+from .wire import PHASES, PlanRejection, make_request
 
 
 FIXTURE_ROSTER = {
@@ -87,9 +87,11 @@ class _FixtureAgent(HTTPAgent):
         if payload['role'] != self.role or payload['observation']['role'] != self.role:
             raise ValueError('fixture role mismatch')
         obs = Observation(self.role, payload['window'], json.dumps(payload['observation']), image)
+        rejection = payload['your_previous_commit_rejection']
         request = make_request(obs, payload['phase'], payload['public_messages'],
                                payload['your_recent_history'], payload['your_private_notes'],
-                               payload['window'], payload['request_id'], self._fixture_settings)
+                               payload['window'], payload['request_id'], self._fixture_settings,
+                               previous_commit_rejection=PlanRejection(**rejection) if rejection is not None else None)
         request = replace(request, repair=payload['format_repair'])
         # Reject mismatched settings instead of silently inventing controller inputs.
         if json.loads(request.prompt_text()) != payload:

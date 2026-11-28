@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import hashlib
 import json
-from typing import Protocol, Sequence
+from typing import Literal, Protocol, Sequence
 
 from ..protocol import (
     AgentRequest, ChatMessage, MAX_MESSAGE_CHARS, MAX_NOTES_CHARS, MAX_REPLY_CHARS,
@@ -12,7 +12,7 @@ from ..protocol import (
 )
 from ..provenance import canonical_hash
 
-CONTRACT_VERSION = 'realtime-player-v1'
+CONTRACT_VERSION = 'realtime-player-v2'
 PHASES = ('broadcast', 'negotiate', 'commit')
 ACTION_KINDS = ('RUN', 'JUMP', 'WAIT', 'VENT', 'REROUTE', 'COLLECT')
 MAX_COMMANDS = 4
@@ -35,6 +35,10 @@ The host publishes each completed speech phase together. Only a commit may submi
 and private notes. Notes may hold up to {MAX_NOTES_CHARS} characters of facts and intent for
 your next window. Empty speech and notes are allowed. Echo your exact request_id and window.
 Return one JSON object matching the supplied schema. The host assigns your role.
+If your previous window's plan was rejected, your_previous_commit_rejection gives
+the rule that rejected it. For command_count, window_ticks, or action_points,
+actual is the rejected total and limit is the applicable minimum or maximum.
+Use this private feedback to choose a valid new plan.
 
 All three programs start on the same simulation tick after the commit barrier. Submit one
 through the advertised maximum number of sequential commands. Each command requires kind,
@@ -133,12 +137,28 @@ def contract_identity() -> dict:
     }
 
 
+PlanRejectionReason = Literal['unsupported_command', 'run_direction', 'run_ticks', 'jump_offset',
+                              'wait_parameters', 'unused_parameters', 'command_count', 'window_ticks',
+                              'action_points']
+
+
+@dataclass(frozen=True)
+class PlanRejection:
+    """Host-assigned reason with counts only for bounded program totals."""
+
+    reason: PlanRejectionReason
+    actual: int | None = None
+    limit: int | None = None
+
+
 class ActionPlanError(ReplyValidationError):
     """A typed submission whose parameters fail the game limits. No format repair."""
 
-    def __init__(self, detail: str):
+    def __init__(self, reason: PlanRejectionReason, detail: str, *,
+                 actual: int | None = None, limit: int | None = None):
         super().__init__('invalid_action_plan')
         self.detail = detail
+        self.diagnostic = PlanRejection(reason, actual, limit)
 
 
 def _text_fits(value: object, limit: int) -> bool:
@@ -156,22 +176,24 @@ def _measure_command(action: dict, required_keys: set[str]) -> tuple[int, int]:
         raise ReplyValidationError('invalid_json_schema')
     kind = action['kind']
     if kind not in ACTION_KINDS:
-        raise ActionPlanError('Choose a supported command.')
+        raise ActionPlanError('unsupported_command', 'Choose a supported command.')
     if kind == 'RUN':
         if direction not in (-1, 1):
-            raise ActionPlanError('RUN needs a direction of -1 or 1.')
+            raise ActionPlanError('run_direction', 'RUN needs a direction of -1 or 1.')
         if ticks is None or not 1 <= ticks <= MAX_RUN_TICKS:
-            raise ActionPlanError(f'RUN needs 1 through {MAX_RUN_TICKS} ticks.')
+            raise ActionPlanError('run_ticks', f'RUN needs 1 through {MAX_RUN_TICKS} ticks.')
         if jump is not None and not 0 <= jump < ticks:
-            raise ActionPlanError('The RUN jump offset must be between zero and the last tick of the run.')
+            raise ActionPlanError('jump_offset',
+                                  'The RUN jump offset must be between zero and the last tick of the run.')
         points = (ticks + RUN_TICKS_PER_POINT - 1) // RUN_TICKS_PER_POINT
         return ticks, points + (ACTION_COST if jump is not None else 0)
     if kind == 'WAIT':
         if direction is not None or jump is not None or ticks is None or not 1 <= ticks <= MAX_WAIT_TICKS:
-            raise ActionPlanError(f'WAIT needs 1 through {MAX_WAIT_TICKS} ticks and null direction and jump_at.')
+            raise ActionPlanError('wait_parameters',
+                                  f'WAIT needs 1 through {MAX_WAIT_TICKS} ticks and null direction and jump_at.')
         return ticks, 0
     if direction is not None or ticks is not None or jump is not None:
-        raise ActionPlanError(f'{kind} requires null for direction, ticks and jump_at.')
+        raise ActionPlanError('unused_parameters', f'{kind} requires null for direction, ticks and jump_at.')
     return 1, ACTION_COST
 
 
@@ -181,7 +203,8 @@ def validate_actions(actions: list[dict], settings: PlanSettings) -> int:
     if type(actions) is not list:
         raise ReplyValidationError('invalid_json_schema')
     if not 1 <= len(actions) <= limits.max_commands:
-        raise ActionPlanError(f'Submit 1 through {limits.max_commands} commands.')
+        raise ActionPlanError('command_count', f'Submit 1 through {limits.max_commands} commands.',
+                              actual=len(actions), limit=limits.max_commands if actions else 1)
     points = duration = 0
     required_keys = set(_action_schema()['required'])
     for action in actions:
@@ -189,9 +212,11 @@ def validate_actions(actions: list[dict], settings: PlanSettings) -> int:
         duration += ticks
         points += cost
     if duration > limits.window_ticks:
-        raise ActionPlanError(f'The program needs {duration} ticks and the window has {limits.window_ticks}.')
+        raise ActionPlanError('window_ticks', f'The program needs {duration} ticks and the window has {limits.window_ticks}.',
+                              actual=duration, limit=limits.window_ticks)
     if points > limits.action_points:
-        raise ActionPlanError(f'The program costs {points} points and the budget is {limits.action_points}.')
+        raise ActionPlanError('action_points', f'The program costs {points} points and the budget is {limits.action_points}.',
+                              actual=points, limit=limits.action_points)
     return points
 
 
@@ -274,6 +299,7 @@ def _history_json(records: Sequence[dict], role: str, window: int) -> str:
 class RealtimeRequest(AgentRequest):
     request_id: str
     limits: _Limits
+    previous_commit_rejection: PlanRejection | None = None
 
     @property
     def window(self) -> int:
@@ -289,13 +315,16 @@ class RealtimeRequest(AgentRequest):
             'observation': self.observation.hud,
             'public_messages': [_message_payload(m) for m in self.messages],
             'your_recent_history': json.loads(self.history_json), 'your_private_notes': self.private_notes,
+            'your_previous_commit_rejection': (asdict(self.previous_commit_rejection)
+                                               if self.previous_commit_rejection is not None else None),
             'format_repair': self.repair,
         }, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
 
 
 def make_request(observation: Observation, phase: Phase, messages: Sequence[ChatMessage | dict],
                  history: Sequence[dict], notes: str, window: int, request_id: str,
-                 settings: RequestSettings) -> RealtimeRequest:
+                 settings: RequestSettings, *,
+                 previous_commit_rejection: PlanRejection | None = None) -> RealtimeRequest:
     """Freeze one sampled role view, published chat, prior own history and the issued attempt ID."""
     if (not isinstance(observation, Observation) or observation.role not in ROLES or phase not in PHASES
             or type(window) is not int or window < 1 or type(observation.turn) is not int or observation.turn != window
@@ -310,5 +339,6 @@ def make_request(observation: Observation, phase: Phase, messages: Sequence[Chat
         messages=tuple(_published_message(m, window, phase) for m in messages),
         history_json=_history_json(history, observation.role, window), private_notes=notes,
         request_id=request_id, limits=_Limits.from_settings(settings),
+        previous_commit_rejection=previous_commit_rejection,
         max_output_tokens=settings.max_output_tokens,
     )
