@@ -427,29 +427,49 @@ export class Scene {
       ctx.fillStyle = '#aa8768';
       ctx.fillRect(first === 0 ? right - 2 : left, top + tile * .2, 2, view.height - top);
       // The graphic begins at the exact collider top and ends on its two faces.
-      for (let i = first; i <= last; i += 2) {
+      for (let i = first; i < last + 1; i += 2) {
         const count = Math.min(2, last - i + 1);
         img('floor', x((i - .5) * 256), top, count * tile, .36 * tile, '#ab895a');
       }
     };
-    bank(0, 4, 0);
-    bank(8, 12, high);
     const world = this.world;
-    if (world) {
-      if (world.bridge_powered) img('bridge', x(1152), y(0), tile * 3, tile * .25, '#99805b');
-      const prop = (key, column, elevation, width, height, color) => {
-        img(key, x(column * 256) - width * tile / 2, y(elevation) - height * tile, width * tile, height * tile, color);
-      };
-      prop('motor-console', 4, 0, .53, .77, '#a46431');
-      if (!world.shard_collected) prop('memory-shard', 9, high + 45, .34, .54, '#ba7014');
-      if (!world.cell_collected) prop('energy-cell', 10, high + 30, .31, .52, '#427780');
-      prop(world.exit_unlocked ? 'exit-open' : 'exit-closed', 12, high, .86, 1.07, '#80745d');
+    const prop = (key, position, elevation, width, height, color) => {
+      img(key, x(position) - width * tile / 2, y(elevation) - height * tile, width * tile, height * tile, color);
+    };
+    if (world?.two_route) {
+      const {island, routes, powered_route: powered} = world.two_route;
+      const drawBank = ([left, right, elevation]) => bank(left / 256 + .5, right / 256 - .5, elevation);
+      drawBank(island);
+      for (const [name, route] of Object.entries(routes)) {
+        drawBank(route.bank);
+        if (powered === name) {
+          const [left, right] = route.deck;
+          img('bridge', x(left), y(0), x(right) - x(left), tile * .25, '#99805b');
+        }
+        prop('motor-console', route.motor, 0, .53, .77, '#a46431');
+        if (powered !== name || !world.shard_collected) prop('memory-shard', route.shard, high + 45, .34, .54, '#ba7014');
+        const unlocked = powered === name && world.exit_unlocked;
+        prop(unlocked ? 'exit-open' : 'exit-closed', route.exit, high, .86, 1.07, '#80745d');
+      }
+    } else {
+      bank(0, 4, 0);
+      bank(8, 12, high);
+      if (world) {
+        if (world.bridge_powered) img('bridge', x(1152), y(0), tile * 3, tile * .25, '#99805b');
+        prop('motor-console', 4 * 256, 0, .53, .77, '#a46431');
+        if (!world.shard_collected) prop('memory-shard', 9 * 256, high + 45, .34, .54, '#ba7014');
+        if (!world.cell_collected) prop('energy-cell', 10 * 256, high + 30, .31, .52, '#427780');
+        prop(world.exit_unlocked ? 'exit-open' : 'exit-closed', 12 * 256, high, .86, 1.07, '#80745d');
+      }
     }
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = '600 ' + Math.max(10, Math.min(13, tile * .19)) + 'px Consolas, monospace';
     ctx.fillStyle = '#493c28';
-    for (let col = 0; col <= 12; col++) ctx.fillText(String(col), x(col * 256), y(col > 7 ? high : 0) + tile * .37 + 9);
+    for (let col = 0; col <= 12; col++) {
+      const raised = world?.two_route ? col <= 2 || col >= 10 : col > 7;
+      ctx.fillText(String(col), x(col * 256), y(raised ? high : 0) + tile * .37 + 9);
+    }
   }
 
   sprite(role, robot, view, now) {

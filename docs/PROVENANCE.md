@@ -23,6 +23,11 @@ selected `thinking_level`. Other and older sources may omit the field.
 `simulation.jsonl` holds the accepted schedule and state hashes for deterministic
 replay. `result.json` reports the final stop reason and completion state.
 
+Two-route v2 recordings include the `two-route-physics-v1` room identity and the
+initial circuit selection in the private simulation's initial row. Replay uses
+this selection to reconstruct the starting world. Raised Span recordings use
+the original starting world when the room field is absent.
+
 Run `python -m parallax_relay.realtime --verify-record PATH` with the physics run
 directory. The verifier replays consecutive ticks from the initial world and
 checks reconstructed state hashes and the finish marker. Incomplete or

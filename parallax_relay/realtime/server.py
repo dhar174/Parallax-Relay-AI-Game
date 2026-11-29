@@ -26,7 +26,7 @@ ART_FILES = {
 MEDIA_TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript',
                '.css': 'text/css', '.png': 'image/png', '.json': 'application/json'}
 PUBLIC_STATUS_FIELDS = ('mode', 'status', 'run_id', 'window_ticks', 'action_points')
-OFFLINE_MODES = {'reactive', 'manual', 'baseline', 'test'}
+OFFLINE_MODES = {'reactive', 'manual', 'baseline', 'test', 'two-route'}
 _ILLUSTRATED_FEEDS = {'FLUX': 'circuit-relief', 'PYRA': 'thermal-bloom'}
 
 

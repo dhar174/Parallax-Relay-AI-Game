@@ -71,6 +71,30 @@ async function screenshot(page, name) {
   await writeFile(join(output, `${name}.json`), JSON.stringify(receipt, null, 2));
 }
 
+test('two-route spectator shows the public callout, the powered route and extraction', {timeout: 90000}, async t => {
+  const origin = await server(t, 'two-route');
+  const page = await pageFor(t, origin, {width: 1280, height: 800});
+  await page.locator('#scene-heading').filter({hasText: 'Two-route development room'}).waitFor();
+  assert.equal(await page.locator('#bridge').textContent(), 'Both retracted');
+  await page.locator('#start').click();
+  await page.locator('#transcript article[data-role=FLUX]').filter({hasText: 'Take the right route'}).first().waitFor();
+  await screenshot(page, 'two-route-callout');
+  await page.locator('#result:visible').filter({hasText: 'Checkpoint complete'}).waitFor({timeout: 45000});
+  assert.equal(await page.locator('#bridge').textContent(), 'Right powered');
+  const journal = await events(page);
+  assert.ok(journal.some(e => e.event_kind === 'rerouted' && e.route === 'right'));
+  assert.ok(journal.some(e => e.event_kind === 'completed'));
+  await screenshot(page, 'two-route-extraction');
+
+  await page.setViewportSize({width: 390, height: 844});
+  await page.locator('#sensor-select').selectOption('FLUX');
+  const feed = page.locator('#sensor-image:visible');
+  await feed.waitFor();
+  assert.match(await feed.getAttribute('alt'), /The right circuit is closed/);
+  assert.equal(await feed.evaluate(async image => { await image.decode(); return image.naturalWidth; }), 850);
+  await screenshot(page, 'two-route-circuit-mobile');
+});
+
 test('same-tick consequences retain the authoritative pose and show contact cues', {timeout: 45000}, async t => {
   const origin = await server(t, 'manual');
   const page = await pageFor(t, origin, {width: 1280, height: 800});

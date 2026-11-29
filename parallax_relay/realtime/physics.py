@@ -91,6 +91,22 @@ class World:
     def exit_unlocked(self) -> bool:
         return self.bridge_powered and self.shard_collected
 
+    def surfaces(self) -> tuple[Solid, ...]:
+        return POWERED_SURFACES if self.bridge_powered else BANKS
+
+    def remember_checkpoint(self, robot: Robot) -> None:
+        if robot.grounded and robot.y == 0 and robot.x + HALF_WIDTH <= GAP_LEFT:
+            robot.checkpoint_x = max(robot.checkpoint_x, robot.x)
+
+    def operate_motor(self, role: str, action: str, solids: tuple[Solid, ...]) -> dict:
+        return _motor(self, role, action, solids)
+
+    def collect(self, role: str) -> dict:
+        return _collect(self, role)
+
+    def at_exit(self, robot: Robot) -> bool:
+        return robot.grounded and robot.y == BANK_HEIGHT and abs(robot.x - EXIT_X) <= EXIT_RADIUS
+
     def snapshot(self) -> dict:
         """Detached host state. Player requests need their own allowlist."""
         return {
@@ -246,8 +262,7 @@ def _move(world: World, role: str, control: TickInput, solids: tuple[Solid, ...]
         events.append(_event(world, 'landing', f'{role} landed.', role, surface=vertical_contact))
 
     # A restart always puts the entire footprint back on the safe starting bank.
-    if robot.grounded and robot.y == 0 and robot.x + HALF_WIDTH <= GAP_LEFT:
-        robot.checkpoint_x = max(robot.checkpoint_x, robot.x)
+    world.remember_checkpoint(robot)
 
 
 def _collect(world: World, role: str) -> dict:
@@ -291,24 +306,22 @@ def step(world: World, programs: Mapping[str, Sequence[Mapping]], offset: int) -
     world.tick += 1
     events: list[dict] = []
     was_unlocked = world.exit_unlocked
-    solids = POWERED_SURFACES if world.bridge_powered else BANKS
+    solids = world.surfaces()
     for action in ('VENT', 'REROUTE'):
         for role in ROLES:
             if controls[role].interaction == action:
-                events.append(_motor(world, role, action, solids))
-    if world.bridge_powered:
-        solids = POWERED_SURFACES
+                events.append(world.operate_motor(role, action, solids))
+    solids = world.surfaces()
     for role in ROLES:
         _move(world, role, controls[role], solids, events)
     for role in ROLES:
         if controls[role].interaction == 'COLLECT':
-            events.append(_collect(world, role))
+            events.append(world.collect(role))
         if world.robots[role].y < FALL_LIMIT:
             _reset_fall(world, role, events)
     if world.exit_unlocked and not was_unlocked:
         events.append(_event(world, 'exit_unlocked', 'The extraction hatch unlocked.'))
-    if world.exit_unlocked and all(robot.grounded and robot.y == BANK_HEIGHT and abs(robot.x - EXIT_X) <= EXIT_RADIUS
-                                   for robot in world.robots.values()):
+    if world.exit_unlocked and all(map(world.at_exit, world.robots.values())):
         world.completed = True
         events.append(_event(world, 'completed', 'All three robots reached extraction.'))
     return events
