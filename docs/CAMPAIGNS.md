@@ -101,11 +101,11 @@ into confirmation; missing/failed trials cannot be replaced for favorable result
 
 ## Explicit exploratory profile
 
-The separate [all-Luna qualification](LUNA_QUALIFICATION.md) adds protocol 4:
-five missing model cases with a committed 55-case evidence selection, followed
-by a hash-bound composite qualification gate for held-out validation. It uses
-`--qualification-selection` / `--qualification`, keeps `pilot=null`, and retains
-the original mixed pilot as incomplete. Native/request format 3 is unchanged.
+The separate [all-Luna qualification](LUNA_QUALIFICATION.md) uses protocol 4 on
+its frozen checkout. It combines five Split Span model cases with a committed
+55-case evidence selection and binds the qualification to held-out validation.
+It uses `--qualification-selection` or `--qualification` and keeps `pilot=null`.
+The original mixed pilot remains incomplete. Native/request format 3 is unchanged.
 
 Protocol 3 retains specification schema 2 and registration envelope 2. It supports
 only `exploratory-under20-v1`: one fixed assignment per room, one repetition per

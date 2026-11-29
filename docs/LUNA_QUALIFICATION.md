@@ -6,13 +6,30 @@ The explicit `exploratory-luna-under20-v1` profile uses three fresh independent
 2; native records and provider request format remain version 3. The workbench
 continues to configure/import individual matches; it does not launch campaigns.
 
-This gate reuses a fixed, committed selection of ten completed all-Luna development
-model cases and 45 completed controls. Five Split Span model cases remain to be
-run, one for each arm. The original mixed-provider pilot remains incomplete;
-its stopped model trial and all costs remain in historical accounting. Successful
-completion yields a **retrospective composite exploratory qualification**, not a
-repaired original pilot or formal confirmation under the original research gate.
-Completed defeats are eligible. There is no qualification win-rate threshold.
+The retrospective qualification combines ten selected all-Luna development
+model cases, 45 selected controls, and five completed Split Span model cases.
+The [November 18 qualification report](verification/2026-11-18-luna-qualification.md)
+records the verified receipt. The original mixed-provider pilot remains
+incomplete, and its stopped trial and costs stay in the historical accounting.
+The gate establishes exploratory qualification. Formal confirmation under the
+original research gate remains open. Completed defeats are eligible, and the gate
+has no win-rate threshold. The six held-out rooms remain unrun.
+
+## Frozen checkout
+
+The qualification receipt and held-out registration are bound to the
+[evaluated source revision](https://github.com/dhar174/Parallax-Relay-AI-Game/commit/9cbc469b89a2124948090d97f47555d7506f2a28),
+the locked environment, and the preserved native artifacts. Use a clean checkout
+of that exact revision with the original environment and local evidence to
+recheck the receipt or use the existing registration.
+
+~~~bash
+git worktree add --detach ../parallax-relay-luna-frozen 9cbc469b89a2124948090d97f47555d7506f2a28
+~~~
+
+The integrated branch includes real-time and shared runtime changes outside the
+reviewed source bridge. The bridge rejects that tree. A protocol-4 qualification
+on a newer revision requires a separate provenance review.
 
 ## Fixed design
 
@@ -81,8 +98,11 @@ Credentials and native spectator content must remain private.
 
 ## Offline commands
 
-Use fresh ignored destinations and the intended locked Python interpreter. These
-commands make no provider requests and grant no spending authorization:
+The commands below document how the supplement and validation registration were
+prepared. For the existing evidence, use the receipt check with the preserved
+artifacts in the frozen checkout. Use fresh ignored destinations for preparation
+commands and the intended locked Python interpreter. These commands make no
+provider requests. Paid execution requires separate approval.
 
 ```bash
 python scripts/prepare_campaign.py prepare \
