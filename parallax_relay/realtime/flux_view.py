@@ -1,4 +1,4 @@
-"""Circuit Relief, the spectator illustration of a sampled FLUX observation."""
+"""Circuit Relief, the illustrated PNG for a sampled FLUX observation."""
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import lru_cache

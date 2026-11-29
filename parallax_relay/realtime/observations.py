@@ -3,17 +3,30 @@
 import json
 
 from ..protocol import Observation, ROLES
-from ..render import render_png
+from ..render import DX, X0, render_png
 from ..rooms import get_room
 from ..state import Robot as SchematicRobot, WorldState
 from . import physics
-from .flux_view import CircuitSample
-from .pyra_view import ThermalSample
+from .flux_view import CircuitSample, render_circuit_relief
+from .pyra_view import ThermalSample, render_thermal_bloom
 from .wire import ACTION_COST, MAX_COMMANDS, MAX_RUN_TICKS, RUN_TICKS_PER_POINT
 
 
-HUD_VERSION = 'realtime-hud-v1'
+HUD_VERSION = 'realtime-hud-v2'
 _SCHEMATIC = get_room('split_span')
+_SENSORS = {
+    'SPECTRA': ('optical-schematic-v1', 'The TURN label names the window. The flat floor '
+                'shows horizontal layout. Read the numbered columns and the marked memory shard.'),
+    'PYRA': ('thermal-bloom-v1', 'Read motor heat from the numbered meter and halo. '
+             'The continuous deck line across the gap shows the powered bridge.'),
+    'FLUX': ('circuit-relief-v1', 'The circle near the gap marks the reroute console. The bright arrowed '
+             'trace marks a powered bridge. The battery symbol marks the optional energy cell.'),
+}
+_ILLUSTRATED_GUIDE = (
+    f' S, P and F mark the robots at the nearest columns. Native image x={X0} is column 0 '
+    f'and each column adds {DX} pixels to the right. Teammate heights are schematic. '
+    'The far-bank exit lamp lights when unlocked.'
+)
 _GOALS = {
     'SPECTRA': 'Recover the memory shard that your optical sensor marks.',
     'PYRA': 'Read the thermal ring and vent the motor when it needs cooling.',
@@ -80,15 +93,15 @@ def sample_pyra_thermal(world: physics.World) -> ThermalSample:
 
 
 def _image(world: physics.World, role: str, window: int) -> bytes:
-    # The same public silhouettes appear on every schematic. Only the requested
-    # sensor receives its own heat or item state; exact kinematics belong below.
+    if role == 'PYRA':
+        return render_thermal_bloom(sample_pyra_thermal(world))
+    if role == 'FLUX':
+        return render_circuit_relief(sample_flux_circuit(world))
     robots = {name: SchematicRobot(name, column) for name, column in zip(ROLES, _schematic_columns(world))}
     schematic = WorldState(
         turn=window, robots=robots, room=_SCHEMATIC,
         bridge_extended=world.bridge_powered, exit_unlocked=world.exit_unlocked,
-        motor_heat=world.heat if role == 'PYRA' else 0,
-        shard_collected=role == 'SPECTRA' and world.shard_collected,
-        cell_collected=role == 'FLUX' and world.cell_collected,
+        shard_collected=world.shard_collected,
     )
     return render_png(schematic, role)
 
@@ -105,14 +118,15 @@ def observe(world: physics.World, role: str, window: int, settings, *, consequen
     else:
         feedback = {'coolant_available': world.coolant >= physics.VENT_COOLANT}
     feedback['recent_consequences'] = _recent_consequences(consequences, role, world.tick)
+    sensor_format, legend = _SENSORS[role]
+    if role != 'SPECTRA':
+        legend += _ILLUSTRATED_GUIDE
     hud = {
         'schema': HUD_VERSION, 'role': role, 'window': window, 'sample_tick': world.tick,
-        'schematic': (
-            'TURN is the sampled decision window. The flat floor in the PNG shows horizontal '
-            'layout only. Robots snap to the nearest numbered column, with a tie going to the '
-            'greater column and clipping at the ends. Within the playable centers the error is '
-            'at most half a tile. Use this HUD for height, motion and ground support.'
-        ),
+        'sensor_format': sensor_format,
+        'schematic': legend + ' Robot columns round upward at ties and clip at the ends. '
+                     'The horizontal error is at most half a tile within the playable centers. '
+                     'Use this HUD for exact own height, motion and ground support.',
         'units_per_tile': physics.TILE,
         'coordinates': 'x is the foot center and y is sole height, positive upward. '
                        'Positions and distances use subunits. Velocities use subunits per tick.',

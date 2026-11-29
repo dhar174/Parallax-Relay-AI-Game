@@ -4,17 +4,21 @@ from dataclasses import replace
 from io import BytesIO
 import time
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
 from parallax_relay import observations as baseline
 from parallax_relay.protocol import ROLES
-from parallax_relay.realtime import physics
+from parallax_relay.realtime import flux_view, physics
 from parallax_relay.realtime.coordination import Coordinator
-from parallax_relay.realtime.observations import HUD_VERSION, _column, observe
+from parallax_relay.realtime.flux_view import render_circuit_relief
+from parallax_relay.realtime.observations import HUD_VERSION, _column, observe, sample_flux_circuit, sample_pyra_thermal
 from parallax_relay.realtime.players import ReactiveAgent
+from parallax_relay.realtime.pyra_view import render_thermal_bloom
 from parallax_relay.realtime.settings import Settings
 from parallax_relay.realtime.wire import make_request, parse
+from parallax_relay.render import px
 from parallax_relay.state import initial_world as initial_schematic
 
 
@@ -44,7 +48,7 @@ class RealtimeObservationTests(unittest.TestCase):
             tie = column * tile + tile // 2
             self.assertEqual((_column(tie - 1), _column(tie)), (column, column + 1))
 
-    def test_original_png_bytes_at_matched_ticks_and_horizontal_landmarks(self):
+    def test_role_png_bytes_at_matched_ticks_and_horizontal_landmarks(self):
         old = initial_schematic('split_span')
         unit = physics.TILE
         self.assertEqual((physics.MOTOR_X, physics.SHARD_X, physics.CELL_X, physics.EXIT_X),
@@ -67,10 +71,13 @@ class RealtimeObservationTests(unittest.TestCase):
                 for role, x, column in zip(ROLES, new_x, (6, 9, 12)):
                     self.world.robots[role].x = x
                     old.robots[role].x = column
+            expected = {'SPECTRA': baseline.observe(old, 'SPECTRA').image_png,
+                        'PYRA': render_thermal_bloom(sample_pyra_thermal(self.world)),
+                        'FLUX': render_circuit_relief(sample_flux_circuit(self.world))}
             for role in ROLES:
                 with self.subTest(window=window, role=role):
                     sample = self.view(role, window)
-                    self.assertEqual(sample.image_png, baseline.observe(old, role).image_png)
+                    self.assertEqual(sample.image_png, expected[role])
                     with Image.open(BytesIO(sample.image_png)) as im:
                         self.assertEqual(im.size, (850, 295))
                     self.assertEqual(sample.turn, window)
@@ -84,7 +91,7 @@ class RealtimeObservationTests(unittest.TestCase):
         pyra = self.view('PYRA', 2)
         self.assertEqual(pyra.hud['self'], {'x': 1639, 'y': 171, 'vx': -16, 'vy': 6,
                                            'grounded': False, 'facing': -1})
-        for phrase in ('TURN', 'window', 'flat floor', 'half a tile'):
+        for phrase in ('numbered meter', 'deck line', 'Teammate heights are schematic', 'half a tile'):
             self.assertIn(phrase, pyra.hud['schematic'])
         for obsolete in ('max_turns', 'MOVE', 'UNLOCK', 'score', 'deadline'):
             self.assertNotIn(obsolete, pyra.hud_json)
@@ -166,7 +173,7 @@ class ReactivePlayerTests(unittest.IsolatedAsyncioTestCase):
         far = observe(world, 'FLUX', 1, settings)
         self.assertEqual((await self.reply('FLUX', far, messages=public))['actions'][0]['kind'], 'RUN')
         world.robots['PYRA'].x = physics.MOTOR_X
-        for heat in range(8):
+        for heat in range(physics.HEAT_LIMIT + 1):
             world.heat = heat
             sample = observe(world, 'PYRA', 1, settings)
             message = (await self.reply('PYRA', sample, phase='broadcast'))['message']
@@ -177,17 +184,23 @@ class ReactivePlayerTests(unittest.IsolatedAsyncioTestCase):
     async def test_moving_only_the_private_png_marker_changes_the_same_window_commit(self):
         world, settings = physics.initial_world(), Settings.offline()
         world.bridge_powered = True
-        for role, field, column in (('SPECTRA', 'shard', 9), ('FLUX', 'cells', 10)):
+        for role, column in (('SPECTRA', 9), ('FLUX', 10)):
             world.robots[role].x = column * physics.TILE
             world.robots[role].y = physics.BANK_HEIGHT
             sample = observe(world, role, 2, settings)
             self.assertEqual((await self.reply(role, sample))['actions'][0]['kind'], 'COLLECT')
-            other = initial_schematic('split_span')
-            other.turn, other.bridge_extended = 2, True
-            other.room = other.room.model_copy(update={field: 11 if field == 'shard' else (11,)})
-            for name in ROLES:
-                other.robots[name].x = world.robots[name].x // physics.TILE
-            shifted = replace(sample, image_png=baseline.observe(other, role).image_png)
+            if role == 'FLUX':
+                # Move the printed marker while preserving the role's HUD and image format.
+                with patch.object(flux_view, '_CELL', px(11)):
+                    png = render_circuit_relief.__wrapped__(sample_flux_circuit(world))
+            else:
+                other = initial_schematic('split_span')
+                other.turn, other.bridge_extended = 2, True
+                other.room = other.room.model_copy(update={'shard': 11})
+                for name in ROLES:
+                    other.robots[name].x = world.robots[name].x // physics.TILE
+                png = baseline.observe(other, role).image_png
+            shifted = replace(sample, image_png=png)
             actions = (await self.reply(role, shifted))['actions']
             self.assertEqual(actions[0]['kind'], 'RUN')
             self.assertEqual(actions[0]['direction'], 1)

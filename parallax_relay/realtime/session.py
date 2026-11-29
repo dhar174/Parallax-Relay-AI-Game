@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from contextlib import suppress
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -14,21 +15,13 @@ from ..protocol import ROLES
 from ..provenance import collect_environment, collect_source
 from ..rooms import get_room
 from .coordination import Coordinator, CoordinationStop, FULL_PHASES, REDUCED_PHASES
-from .flux_view import render_circuit_relief
 from .journal import Journal
 from .manual import ManualAgent, ManualControls
-from .observations import observe, sample_flux_circuit, sample_pyra_thermal
+from .observations import observe
 from .physics import TILE, initial_world, step
 from .players import ReactiveAgent
-from .pyra_view import render_thermal_bloom
 from .settings import make_live_agents
 from .wire import contract_identity
-
-
-_ILLUSTRATIONS = {
-    'FLUX': (sample_flux_circuit, render_circuit_relief),
-    'PYRA': (sample_pyra_thermal, render_thermal_bloom),
-}
 
 
 class Session:
@@ -65,7 +58,6 @@ class Session:
         self._budget = None
         self._controls = ManualControls(settings, self.emit)
         self._sample_descriptions = {}
-        self._illustrated_samples = {}
         self._latest_view = None
         self._feedback = {role: deque(maxlen=6) for role in ROLES}
         if mode != 'baseline':
@@ -125,9 +117,6 @@ class Session:
 
     def store_feed(self, role, window, png):
         self.journal.store_feed(role, window, png)
-        if role in _ILLUSTRATIONS and self.mode != 'baseline':
-            project, _ = _ILLUSTRATIONS[role]
-            self._illustrated_samples[role, window] = project(self.world)
         view = self._latest_view if self.mode == 'baseline' else self.world.snapshot()
         room = get_room('split_span')
         if role == 'PYRA':
@@ -141,30 +130,28 @@ class Session:
         deck = 'extended' if view['bridge_powered'] else 'retracted'
         positions = ', '.join(f"{name} at column {min(12, max(0, (robot['x'] + TILE // 2) // TILE))}"
                               for name, robot in view['robots'].items())
-        self._sample_descriptions[role, window] = f'{positions}. Bridge {deck}. {details}'
+        description = f'{positions}. Bridge {deck}. {details}'
+        if self._has_illustration(role):
+            exit_state = 'unlocked' if view['exit_unlocked'] else 'locked'
+            height = f"{view['robots'][role]['y'] / TILE:.8f}".rstrip('0').rstrip('.')
+            description += f' Exit {exit_state}. {role} height {height} tiles relative to the deck.'
+        self._sample_descriptions[role, window] = description
+
+    def _has_illustration(self, role):
+        return self.mode != 'baseline' and role in ('PYRA', 'FLUX')
 
     def feed_description(self, role, window):
         description = self._sample_descriptions.get((role, window))
-        return f'{role} horizontal sensor, window {window}. {description}' if description else ''
+        return f'{role} sensor, window {window}. {description}' if description else ''
 
     def illustrated_feed_description(self, role, window):
-        sample = self._illustrated_samples.get((role, window))
-        description = self._sample_descriptions.get((role, window))
-        if sample is None or description is None:
-            return ''
-        exit_state = 'unlocked' if sample.exit_unlocked else 'locked'
-        height = f'{sample.own_height / TILE:.8f}'.rstrip('0').rstrip('.')
-        return f'{description} Exit {exit_state}. {role} height {height} tiles relative to the deck.'
+        return self.feed_description(role, window) if self._has_illustration(role) else ''
 
     def feed(self, role, window):
         return self.journal.feed(role, window)
 
     def illustrated_feed(self, role, window):
-        sample = self._illustrated_samples.get((role, window))
-        if sample is None:
-            return None
-        _, render = _ILLUSTRATIONS[role]
-        return render(sample)
+        return self.feed(role, window) if self._has_illustration(role) else None
 
     def status(self):
         return {'mode': self.mode, 'status': 'ended' if self._done.is_set() else
@@ -291,7 +278,8 @@ class Session:
                                            consequences=self._feedback[r]) for r in ROLES}
                 for role, sample in observations.items():
                     self.store_feed(role, window, sample.image_png)
-                    self.journal.private('role_observation', role=role, sample_window=window, hud=sample.hud)
+                    self.journal.private('role_observation', role=role, sample_window=window, hud=sample.hud,
+                                         image_sha256=hashlib.sha256(sample.image_png).hexdigest())
                     self.emit('observation', role=role, window=window, tick=self.world.tick)
                 programs, _ = await self._coordinate(coordinator, observations, window, deadline)
                 self.journal.private('private_notes', notes=coordinator.notes)

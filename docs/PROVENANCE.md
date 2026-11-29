@@ -10,7 +10,12 @@ it includes room/objective identities and never belongs in a player request.
 The real-time launcher writes a versioned local journal with its own run ID and
 monotonic event sequence. `events.jsonl` contains the spectator projection,
 including dialogue, phase transitions and committed simulation samples.
-`feeds/` contains the PNGs sampled for each role and window.
+`feeds/` contains the exact input PNGs sampled for each role and window. With
+`realtime-player-v3`, these are the SPECTRA optical schematic, PYRA Thermal
+Bloom, and FLUX Circuit Relief. The private `role_observation` row records the
+HUD's `sensor_format` and an `image_sha256` of the PNG bytes. Earlier rows can
+omit these fields. The physics verifier checks the schedule and state hashes.
+The offline HTTP tests compare the PNGs and HUDs to the serialized requests.
 `private.jsonl` holds the effective settings, room and contract identities,
 host-assigned input sources, and private role and accounting records.
 For a profile with explicit Gemini thinking, its role source also records the

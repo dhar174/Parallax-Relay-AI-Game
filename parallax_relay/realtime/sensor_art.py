@@ -1,4 +1,4 @@
-"""Shared geometry and sprite masks for the illustrated spectator feeds."""
+"""Shared geometry and sprite masks for the illustrated sensor feeds."""
 
 from functools import lru_cache
 from itertools import product

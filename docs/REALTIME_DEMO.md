@@ -23,26 +23,32 @@ fixture exercises the scheduler and puzzle. Real-time model cooperation requires
 separate evaluation.
 
 The **Relay team** cards show readiness during each discussion phase. The stage
-shows positions and speech bubbles as the simulation runs. Long bubbles wrap
-and advance a line at a time, including when several robots speak together.
+shows positions and displays one public message at a time in release order
+(SPECTRA, PYRA, then FLUX when all three speak). Long messages wrap and scroll
+a line at a time. Short messages stay up long enough to read. Incoming messages
+wait behind the current speaker, and the full batch appears in **Public dialogue**
+as soon as it is released. The match keeps running while the bubbles play.
 Below the stage, use **Text size** or **Pause scrolling** to adjust the display.
-If your device prefers reduced motion, scrolling starts paused. **Read speech**
-opens the latest completed public message with **Previous** and **Next** for
-earlier or newly released messages. The match keeps running while you read.
+Pausing also holds the queue. If your device prefers reduced motion, the queue
+starts paused. **Read speech** opens the latest released message with **Previous**
+and **Next** for earlier or newly released messages. Opening the dashboard during
+or after a match starts the bubbles with the latest available conversation.
 
 **Public dialogue** and **Room events** show the discussion and physical
-consequences. Use **Choose view** to inspect the optical, thermal, or circuit PNG
-sampled at the start of the current window. In Raised Span, **FLUX · Circuit
-Relief** illustrates the sampled power route and energy cell against blurred
-scenery. The S, P, and F contact marks show each robot's column. Teammates'
-heights are schematic. **PYRA · Thermal Bloom** shows the motor's heat as a
-halo and a numbered, segmented meter. Both shrink as the motor cools. The
-**Original circuit feed** and **Original thermal feed** options show exactly
-the PNGs used by FLUX and PYRA. The illustrated views show the exit lamp at the
-sampled window. The text below each illustration gives the robot columns, the
-selected robot's height from deck level, and the sensor reading. On a narrow
-screen, select **Enlarge image** and scroll horizontally to inspect the artwork
-at its original size. Select **Spectator view** to watch the whole room.
+consequences. Use **Choose view → Player inputs** for each role's 850 × 295 PNG
+from the start of the current decision window. **SPECTRA · Optical feed** marks
+the shard. **PYRA · Thermal Bloom** shows motor heat as a halo and a numbered
+meter. **FLUX · Circuit Relief** shows the power route and energy cell against
+blurred scenery. The S, P, and F contact marks show each robot's column, and
+both illustrations show the exit lamp at the sampled window. Teammates' heights
+are schematic. On a narrow screen, select **Enlarge image** and scroll sideways
+to inspect the illustrations at their original size.
+
+Live requests pair the PNG with the role's text HUD and discussion context.
+The run's `feeds/` folder saves the exact sampled PNGs, and `private.jsonl`
+records their hashes with the HUDs. The dashboard loads those saved images and
+adds a readable description for the viewer. Select **Spectator view** to watch
+the whole room.
 Open **Released plans** to check the programs and their shared
 start tick.
 

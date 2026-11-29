@@ -3,16 +3,19 @@
 ## Real-time development contract
 
 The fixed-step room uses a separate request contract. Each role receives its
-sampled PNG and physics HUD from the same window-opening tick. The role uses the
-PNG to read horizontal landmarks and its HUD to read elevations, motion and
-support. The image's TURN label names the sampled window. Later phases receive
-released public dialogue and the role's own context. The HUD gives each robot
-bounded feedback on its own recent consequences, such as falls and blocked
-jumps. Private notes, hidden sensor facts, sealed plans and spectator readiness
-are outside the shared player context. Speech intentionally published by a role
-becomes public.
+sampled PNG and physics HUD from the same window-opening tick. In
+`realtime-player-v3`, the `realtime-hud-v2` observation names its `sensor_format`
+and explains its symbols in `schematic`. SPECTRA receives `optical-schematic-v1`,
+PYRA receives `thermal-bloom-v1`, and FLUX receives `circuit-relief-v1`. Use the
+PNG for landmarks and sensor readings, and the HUD for exact own elevation,
+motion, and ground support. Every phase in a window uses the same PNG and HUD.
+Later phases receive released public dialogue and the role's own context. The
+HUD gives each robot bounded feedback on its own recent consequences, such as
+falls and blocked jumps. Private notes, hidden sensor facts, sealed plans and
+spectator readiness are outside the shared player context. Speech intentionally
+published by a role becomes public.
 
-In `realtime-player-v2`, `your_previous_commit_rejection` is null or reports the
+Since `realtime-player-v2`, `your_previous_commit_rejection` is null or reports the
 validator's reason for rejecting that role's plan in the previous window. The
 host supplies `actual` and `limit` for command count, duration, and action
 points. The same feedback is available in every phase of the next window, even

@@ -22,7 +22,8 @@ const announced = new Set();
 const announcementQueue = [];
 const cards = new Map();
 let token = null, runID = '', cursor = 0, mode = '', status = 'idle', phase = '', windowNumber = 0;
-let dialogueTotal = 0, currentGroup = null, speechGroup = '', connected = false, startedHere = false;
+let dialogueTotal = 0, currentGroup = null, connected = false, startedHere = false;
+let restoringSpeech = false, restoredSpeech = null;
 let feedGeneration = 0, feedKey = '', imageURL = '', announcementTimer = 0;
 let controlPending = '', restartAvailable = false;
 let recordingFailed = false;
@@ -76,23 +77,17 @@ function setReady(role, disposition) {
   ready.title = words(disposition);
 }
 
-const illustrationViews = new Map([
-  ['FLUX_RELIEF', {role: 'FLUX', path: '/circuit-relief', name: 'Circuit Relief illustration'}],
-  ['PYRA_BLOOM', {role: 'PYRA', path: '/thermal-bloom', name: 'Thermal Bloom illustration'}],
-]);
+const illustratedFeeds = {FLUX: 'Circuit Relief', PYRA: 'Thermal Bloom'};
 
 function configure(data) {
   if (typeof data.mode === 'string') mode = data.mode;
   scene.baseline = mode === 'baseline';
   const picker = byId('sensor-select');
   for (const option of picker.options) {
-    const illustration = illustrationViews.get(option.value);
-    if (!illustration) continue;
-    option.hidden = option.disabled = scene.baseline;
-    if (scene.baseline && picker.value === option.value) {
-      picker.value = illustration.role;
-      void showFeed();
-    }
+    const role = option.value;
+    if (!ROLES.includes(role)) continue;
+    const name = !scene.baseline && illustratedFeeds[role] || roleNames[role] + ' feed';
+    option.textContent = role + ' · ' + name;
   }
   setText('terrain-description', scene.baseline ? 'A flat lane from columns 0 to 12. Powering the bridge connects columns 5–7.' :
     'A gap separates the banks at columns 5–7. Powering the bridge extends its deck at height zero. The far bank starts at column 7.5, half a tile higher.');
@@ -173,10 +168,9 @@ function resizeSensorImage(enlarged) {
 }
 
 async function showFeed() {
-  const view = byId('sensor-select').value;
-  const illustration = illustrationViews.get(view);
-  const role = illustration?.role ?? view;
-  const spectator = view === 'SPECTATOR';
+  const role = byId('sensor-select').value;
+  const illustration = !scene.baseline && illustratedFeeds[role];
+  const spectator = role === 'SPECTATOR';
   byId('stage-viewport').hidden = byId('stage-controls').hidden = !spectator;
   byId('room-guide').hidden = !spectator;
   byId('sensor-view').hidden = spectator;
@@ -190,7 +184,7 @@ async function showFeed() {
     return;
   }
   const sample = feeds.get(role);
-  const viewKey = runID + '/' + view + '/';
+  const viewKey = runID + '/' + role + '/';
   const key = viewKey + (sample?.window ?? '');
   if (key === feedKey) return;
   const scroll = byId('sensor-scroll');
@@ -198,11 +192,11 @@ async function showFeed() {
   clearFeed(); feedKey = key;
   const generation = feedGeneration;
   if (!sample) { setText('sensor-caption', 'Waiting for a sampled ' + role + ' observation.'); return; }
-  const feedName = illustration?.name ?? roleNames[role] + ' sensor';
-  const label = role + ' · ' + feedName + ' · Window ' + sample.window + ' · Sampled at tick ' + sample.tick;
+  const feedName = illustration || roleNames[role] + ' feed';
+  const label = role + ' · ' + feedName + ' · Player input · Window ' + sample.window + ' · Sampled at tick ' + sample.tick;
   setText('sensor-caption', 'Loading ' + label);
   try {
-    const response = await request('/api/feed/' + role + '/' + sample.window + (illustration?.path ?? ''),
+    const response = await request('/api/feed/' + role + '/' + sample.window,
       {headers: {'X-Relay-Run-ID': runID}});
     const description = response.headers.get('X-Relay-Sensor-Description');
     const blob = await response.blob();
@@ -220,8 +214,7 @@ async function showFeed() {
       }
     };
     img.onerror = () => { if (generation === feedGeneration) setText('sensor-caption', label + ' · Image unavailable.'); };
-    const imageType = illustration?.name ?? 'original sensor observation';
-    img.alt = role + ' ' + imageType + ' for window ' + sample.window + (description ? '. ' + description : '');
+    img.alt = role + ' ' + feedName + ' player input for window ' + sample.window + (description ? '. ' + description : '');
     img.src = url;
   } catch {
     if (generation === feedGeneration) setText('sensor-caption', label + ' · Image unavailable.');
@@ -290,15 +283,18 @@ function dialogue(event, historical) {
   speaker.style.setProperty('--role-color', COLORS[event.role]);
   label.append(document.createTextNode(' · Tick ' + event.tick + (event.source ? ' · ' + sourceLabel(event.source) : '')));
   make('p', row, event.text);
-  speechHistory.push({role: event.role, text: event.text, title: group.title});
+  const message = {role: event.role, text: event.text, title: group.title};
+  speechHistory.push(message);
   readSpeech.disabled = false;
   if (speechReader.open) updateSpeechNavigation();
   group.lines.push(event.role + '. ' + event.text);
   if (group.lines.length === ROLES.length) announceGroup(group, historical);
   setText('dialogue-count', ++dialogueTotal + (dialogueTotal === 1 ? ' message' : ' messages'));
   byId('dialogue-empty').hidden = true;
-  if (speechGroup !== key) { scene.speech.clear(); speechGroup = key; }
-  scene.say(event.role, event.text, event.seq);
+  if (restoringSpeech) {
+    if (restoredSpeech?.key !== key) restoredSpeech = {key, messages: []};
+    restoredSpeech.messages.push(message);
+  } else scene.queueSpeech(message);
 }
 
 function describeAction(action) {
@@ -406,7 +402,8 @@ function eventRow(event, historical) {
 }
 
 function resetPage() {
-  cursor = 0; windowNumber = 0; phase = ''; dialogueTotal = 0; currentGroup = null; speechGroup = '';
+  cursor = 0; windowNumber = 0; phase = ''; dialogueTotal = 0; currentGroup = null;
+  restoringSpeech = false; restoredSpeech = null;
   recordingFailed = false;
   groups.clear(); feeds.clear(); announced.clear(); announcementQueue.length = 0;
   if (speechReader.open) speechReader.close();
@@ -440,12 +437,19 @@ function applyPage(page, replay) {
     last = event.seq;
   }
   if (page.cursor < last || page.has_more && page.cursor <= cursor) throw new Error('Journal cursor changed.');
+  // On first attachment, start with the latest conversation and keep the full transcript.
+  restoringSpeech ||= replay && cursor === 0;
   scene.batching = true; scene.historical = replay;
   try { for (const event of unseen) eventRow(event, replay); }
   finally { scene.batching = false; scene.historical = false; }
   if (replay) scene.cues.clear();
   cursor = page.cursor; setText('journal-seq', cursor);
-  if (unseen.length) {
+  const restored = restoringSpeech && !page.has_more;
+  if (restored) {
+    for (const message of restoredSpeech?.messages ?? []) scene.queueSpeech(message);
+    restoringSpeech = false; restoredSpeech = null;
+  }
+  if (restored || unseen.length) {
     scene.releaseSpeech();
     if (byId('sensor-select').value !== 'SPECTATOR') void showFeed();
     startControl();

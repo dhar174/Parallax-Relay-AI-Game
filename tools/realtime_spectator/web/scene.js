@@ -50,12 +50,11 @@ function readingDuration(text) {
 // The same function can take elapsed time and duration from a future audio player.
 function advanceMessage(message, elapsedMs, durationMs) {
   const remaining = message.scrollHeight - message.clientHeight;
-  if (remaining <= 0) return false;
+  if (remaining <= 0) return;
   const lineHeight = parseFloat(getComputedStyle(message).lineHeight);
   const steps = Math.ceil(remaining / lineHeight);
   const line = Math.floor(elapsedMs / durationMs * (steps + 1));
   message.scrollTop = Math.min(remaining, line * lineHeight);
-  return line < steps;
 }
 
 function bubbleBox(head, width, height, view, placed) {
@@ -96,7 +95,8 @@ export class Scene {
     this.baseline = false;
     this.connected = false;
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)');
-    this.speech = new Map();
+    this.speechQueue = [];
+    this.activeSpeech = null;
     this.speechTimer = 0;
     this.speechPausedAt = null;
     this.speechPausedTotal = 0;
@@ -211,8 +211,10 @@ export class Scene {
     this.projectedFrame = null;
     cancelAnimationFrame(this.cameraAnimation);
     this.cameraAnimation = 0;
-    this.speech.clear();
-    this.releaseSpeech();
+    this.speechQueue.length = 0;
+    clearTimeout(this.speechTimer);
+    this.speechTimer = 0;
+    this.setActiveSpeech(null);
     this.cues.clear();
     this.stage.removeAttribute('data-tick');
     document.querySelector('#await-scene').hidden = false;
@@ -267,28 +269,29 @@ export class Scene {
     else this.setWorld({...this.world, tick: event.tick, robots: {...this.world.robots, [role]: robot}});
   }
 
-  say(role, value, seq) {
-    if (ROLES.includes(role) && typeof value === 'string' && value.trim()) {
-      this.speech.set(role, {text: value, seq});
-    }
+  queueSpeech(message) {
+    this.speechQueue.push(message);
   }
 
   releaseSpeech() {
-    const start = this.speechTime();
-    let changed = false;
-    for (const role of ROLES) {
-      const actor = this.actors[role];
-      const speech = this.speech.get(role);
-      if (actor.speech?.seq === speech?.seq) continue;
-      changed = true;
-      actor.speech = speech && {...speech, start, duration: readingDuration(speech.text)};
-      actor.message.textContent = speech?.text ?? '';
-      actor.message.scrollTop = 0;
-      actor.message.hidden = !speech;
-      actor.bubble.classList.toggle('speaking', Boolean(speech));
+    if (!this.activeSpeech && this.speechQueue.length) this.updateSpeechScroll();
+    else this.paint(true);
+  }
+
+  setActiveSpeech(next) {
+    if (this.activeSpeech) {
+      const {message, bubble} = this.actors[this.activeSpeech.role];
+      message.hidden = true;
+      message.textContent = '';
+      bubble.classList.remove('speaking');
     }
-    this.paint(true);
-    if (changed) this.updateSpeechScroll();
+    this.activeSpeech = next;
+    if (!next) return;
+    const {message, bubble} = this.actors[next.role];
+    message.textContent = next.text;
+    message.hidden = false;
+    message.scrollTop = 0;
+    bubble.classList.add('speaking');
   }
 
   speechTime() {
@@ -309,13 +312,23 @@ export class Scene {
     clearTimeout(this.speechTimer);
     this.speechTimer = 0;
     const now = this.speechTime();
-    let advancing = false;
-    for (const {speech, message} of Object.values(this.actors)) {
-      if (speech && advanceMessage(message, Math.max(0, now - speech.start), speech.duration)) advancing = true;
+    const speech = this.activeSpeech;
+    if (!speech || now - speech.start >= speech.duration) {
+      const next = this.speechQueue.shift();
+      if (speech || next) {
+        this.setActiveSpeech(next ? {...next, start: now, duration: readingDuration(next.text)} : null);
+        this.paint(true);
+      }
     }
-    if (advancing && this.speechPausedAt === null) {
+    this.paintSpeechScroll();
+    if (this.activeSpeech && this.speechPausedAt === null) {
       this.speechTimer = setTimeout(() => this.updateSpeechScroll(), 100);
     }
+  }
+
+  paintSpeechScroll() {
+    const speech = this.activeSpeech;
+    if (speech) advanceMessage(this.actors[speech.role].message, this.speechTime() - speech.start, speech.duration);
   }
 
   setConnected(value) {
@@ -483,19 +496,11 @@ export class Scene {
   }
 
   syncSpeechDock() {
-    // A separate reading area gives speakers stable positions outside the camera crop.
-    const docked = Boolean(this.world && !this.usesManualPan() && Object.values(this.actors).some(actor => actor.speech));
-    if (docked) {
-      for (const actor of Object.values(this.actors)) {
-        const hidden = !actor.speech;
-        if (actor.bubble.hidden !== hidden) actor.bubble.hidden = hidden;
-      }
-    }
+    // A separate reading area keeps speech outside the camera crop.
+    const docked = Boolean(this.world && !this.usesManualPan() && this.activeSpeech);
     if (docked === this.stageViewport.hasAttribute('data-speech-docked')) return;
     this.stageViewport.toggleAttribute('data-speech-docked', docked);
-    this.bubbleFitKey = null;
     if (docked) {
-      this.bubbleLayer.removeAttribute('data-compact');
       this.bubbleLayer.removeAttribute('aria-hidden');
       this.bubbleLayer.setAttribute('role', 'region');
       this.bubbleLayer.setAttribute('aria-label', 'Current public speech');
@@ -516,64 +521,24 @@ export class Scene {
       const side = x < 0 ? 'left' : x > view.width ? 'right' :
         head.y < 0 ? 'above' : head.y > height ? 'below' : '';
       const actor = this.actors[head.role];
-      actor.bubble.hidden = !actor.speech && Boolean(docked || side);
+      actor.bubble.hidden = head.role !== this.activeSpeech?.role && Boolean(docked || side);
       actor.leader.hidden = true;
       if (side && !docked) actor.bubble.dataset.offscreen = side;
       else delete actor.bubble.dataset.offscreen;
       return {...head, x, side, actor};
     });
 
-    const speakers = heads.filter(head => head.actor.speech);
-    if (!docked) this.placeOverlayBubbles(heads, speakers, view);
-    const layout = speakers.map(({actor}) => [actor.message.clientWidth, actor.message.clientHeight].join('/')).join(',');
-    if (layout !== this.speechLayout) {
-      this.speechLayout = layout;
-      this.updateSpeechScroll();
-    }
+    if (!docked) this.placeOverlayBubbles(heads, view);
+    this.paintSpeechScroll();
   }
 
-  placeOverlayBubbles(heads, speakers, view) {
-    // Keep placement priority in role order as speaking robots cross on screen.
-    const measure = ({actor: {bubble}}) => ({width: bubble.offsetWidth, height: bubble.offsetHeight});
-    const messageIds = ROLES.map(role => this.actors[role].speech?.seq);
-    const fitKey = [view.width, view.height, this.stageShell.dataset.speechSize, ...messageIds].join('/');
-    if (fitKey !== this.bubbleFitKey) {
-      // Re-evaluate on text/size changes, not on world frames. Toggling the clip
-      // while a robot moves can clamp away the currently displayed last line.
-      this.bubbleFitKey = fitKey;
-      this.bubbleLayer.removeAttribute('data-compact');
-      const gutter = BUBBLE_INSET * 2 + BUBBLE_GAP * (speakers.length - 1);
-      const stackHeight = speakers.reduce((sum, head) => sum + measure(head).height, gutter);
-      if (stackHeight > view.height) this.bubbleLayer.setAttribute('data-compact', '');
-    }
+  placeOverlayBubbles(heads, view) {
     const boxes = [];
-    if (!this.bubbleLayer.hasAttribute('data-compact')) {
-      for (const head of speakers) {
-        const size = measure(head);
-        const box = bubbleBox(head, size.width, size.height, view, boxes);
-        if (!box) break;
-        boxes.push(box);
-      }
-    }
-
-    // Stack crowded bubbles from the top edge to leave the play area visible.
-    if (boxes.length !== speakers.length) {
-      boxes.length = 0;
-      let top = BUBBLE_INSET;
-      for (const head of speakers) {
-        const size = measure(head);
-        const left = clamp(head.x - size.width / 2, BUBBLE_INSET, view.width - size.width - BUBBLE_INSET);
-        const bottom = top + size.height;
-        boxes.push({left, top, right: left + size.width, bottom});
-        top = bottom + BUBBLE_GAP;
-      }
-    }
-
-    speakers.forEach((head, index) => this.drawBubble(head, boxes[index]));
-    const labels = heads.filter(head => !head.actor.speech && !head.side).sort((a, b) => a.x - b.x);
-    for (const head of labels) {
-      const size = measure(head);
-      const box = bubbleBox(head, size.width, size.height, view, boxes);
+    const speaker = heads.find(head => head.role === this.activeSpeech?.role);
+    const labels = heads.filter(head => head !== speaker && !head.side).sort((a, b) => a.x - b.x);
+    for (const head of speaker ? [speaker, ...labels] : labels) {
+      const {bubble} = head.actor;
+      const box = bubbleBox(head, bubble.offsetWidth, bubble.offsetHeight, view, boxes);
       if (box) { boxes.push(box); this.drawBubble(head, box); }
       else head.actor.bubble.hidden = true;
     }
@@ -598,12 +563,7 @@ export class Scene {
     if (this.batching) return;
     this.syncSpeechDock();
     const view = this.camera();
-    if (!view) {
-      // Switching to a sensor feed removes the stage from layout. Force speech
-      // to catch up when the spectator returns to a same-sized stage.
-      this.speechLayout = null;
-      return;
-    }
+    if (!view) return;
     scenery ||= !this.usesManualPan();
     if (scenery) this.drawScenery(view);
     if (!this.world) return;

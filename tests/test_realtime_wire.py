@@ -218,7 +218,7 @@ class RealtimeAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(hashlib.sha256(rules.encode('utf-8')).hexdigest(), identity['system_rules_sha256'])
                 self.assertEqual(canonical_hash(schema), identity['response_schema_sha256_by_phase'][phase])
                 self.assertEqual(schema['additionalProperties'], False)
-                self.assertIn('flat floor', rules)
+                self.assertIn('sensor_format', rules)
                 for other in set(ROLES) - {role}:
                     self.assertNotIn(f'private-HUD-{other}', raw_prompt)
                     self.assertNotIn(f'private-note-{other}', raw_prompt)
