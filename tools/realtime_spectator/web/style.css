@@ -69,8 +69,6 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
 .bubble { z-index: 1; display: grid; gap: 2px; inline-size: max-content; max-inline-size: min(21rem, 75%); padding: 4px 7px; border: 1px solid #705d44; border-left: 3px solid var(--role-color); border-radius: 5px; background: #fffff6; color: #27251d; box-shadow: 0 1px 1px #32261538; }
 .bubble-speaker { font: 720 .7rem/1.15 var(--mono); color: var(--role-color); letter-spacing: .025em; white-space: nowrap; }
 .bubble-message { min-inline-size: 0; max-block-size: 2lh; font-size: var(--speech-size); line-height: 1.25; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; }
-#bubbles[data-compact] .bubble-message { max-block-size: 1lh; }
-#bubbles[data-compact] .bubble.speaking { padding-block: 2px; }
 .bubble:not(.speaking) { padding: 2px 5px; background: #fff6df; }
 .bubble[data-offscreen="left"] .bubble-speaker::before { content: '← '; }
 .bubble[data-offscreen="right"] .bubble-speaker::after { content: ' →'; }
@@ -195,8 +193,6 @@ footer { justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 
   order: -1;
   flex: none;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
-  gap: 5px;
   max-block-size: 34dvh;
   padding: 6px;
   overflow: auto;
@@ -207,7 +203,6 @@ footer { justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 
 #stage-viewport[data-speech-docked] .bubble { position: static; inline-size: auto; min-inline-size: 0; max-inline-size: none; }
 #stage-viewport[data-speech-docked] .bubble-speaker { white-space: normal; overflow-wrap: anywhere; }
 @media (max-height: 350px) {
-  #stage-viewport[data-speech-docked] #bubbles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #stage-viewport[data-speech-docked] .bubble-message { max-block-size: 1lh; }
 }
 

@@ -1,4 +1,4 @@
-"""Thermal Bloom, the spectator illustration of a sampled PYRA observation."""
+"""Thermal Bloom, the illustrated PNG for a sampled PYRA observation."""
 
 from collections import defaultdict
 from dataclasses import dataclass

@@ -49,6 +49,17 @@ class Settings(BaseModel):
                    max_estimated_cost_usd=None)
 
 
+_V2_SETTINGS = Settings(max_windows=7, communication_rounds=1, max_calls=42)
+# Each name fixes the limits, FLUX model, and requested thinking level.
+_LIVE_PROFILES = {
+    'dev-bridge-live-v1': (Settings(), 'gemini-3.5-flash-lite', None),
+    'dev-bridge-live-v2': (_V2_SETTINGS, 'gemini-3.5-flash-lite', None),
+    'dev-bridge-hydrogen-v2': (_V2_SETTINGS, 'gemini-4-hydrogen', 'low'),
+    'dev-bridge-hydrogen-medium-v2': (_V2_SETTINGS, 'gemini-4-hydrogen', 'medium'),
+}
+LIVE_PROFILE_NAMES = tuple(_LIVE_PROFILES)
+
+
 class Player(BaseModel):
     model_config = ConfigDict(extra='forbid', frozen=True, strict=True)
     provider: Literal['openai', 'gemini']
@@ -57,6 +68,7 @@ class Player(BaseModel):
     pricing: Rates
     model_url: str
     pricing_url: str
+    thinking_level: Literal['low', 'medium'] | None = None
 
     @model_validator(mode='after')
     def check_key_name(self):
@@ -67,7 +79,7 @@ class Player(BaseModel):
 
 class Profile(BaseModel):
     model_config = ConfigDict(extra='forbid', frozen=True, strict=True)
-    name: Literal['dev-bridge-live-v1']
+    name: str
     prices_verified_date: str
     settings: Settings
     players: dict[str, Player]
@@ -76,11 +88,14 @@ class Profile(BaseModel):
     def check_roles_and_caps(self):
         if set(self.players) != set(ROLES):
             raise ValueError('Exactly three active roles are required')
-        if self.settings != Settings():
-            raise ValueError('Live proposal limits do not match the approved profile')
-        expected = {'SPECTRA': ('openai', 'gpt-6-luna'), 'PYRA': ('openai', 'gpt-6-luna'),
-                    'FLUX': ('gemini', 'gemini-3.5-flash-lite')}
-        if any((self.players[r].provider, self.players[r].model) != expected[r] for r in ROLES):
+        preset = _LIVE_PROFILES.get(self.name)
+        if preset is None or self.settings != preset[0]:
+            raise ValueError('Live proposal limits do not match the named profile')
+        _, flux_model, flux_thinking = preset
+        expected = {'SPECTRA': ('openai', 'gpt-6-luna', None), 'PYRA': ('openai', 'gpt-6-luna', None),
+                    'FLUX': ('gemini', flux_model, flux_thinking)}
+        if any((player.provider, player.model, player.thinking_level) != expected[role]
+               for role, player in self.players.items()):
             raise ValueError('Live proposal roster does not match the approved profile')
         return self
 
@@ -89,14 +104,18 @@ class Profile(BaseModel):
         return {role: player.pricing for role, player in self.players.items()}
 
 
-_PROFILE_PATH = Path(__file__).resolve().parents[2] / 'configs' / 'realtime_dev_bridge_live_v1.json'
+_PROFILE_DIR = Path(__file__).resolve().parents[2] / 'configs'
 
 
 def load_profile(name: str) -> Profile:
-    if name != 'dev-bridge-live-v1':
+    if name not in _LIVE_PROFILES:
         raise ConfigError('Unknown real-time profile')
+    path = _PROFILE_DIR / f"realtime_{name.replace('-', '_')}.json"
     try:
-        return Profile.model_validate_json(_PROFILE_PATH.read_text(encoding='utf-8'))
+        profile = Profile.model_validate_json(path.read_text(encoding='utf-8'))
+        if profile.name != name:
+            raise ValueError('Profile name does not match the requested profile')
+        return profile
     except (OSError, UnicodeError, ValidationError, ValueError):
         raise ConfigError('Invalid or unavailable real-time profile') from None
 
@@ -107,10 +126,11 @@ def describe_profile(profile: Profile) -> dict:
             'prices_require_revalidation': True,
             'settings': profile.settings.model_dump(),
             'players': {role: {'provider': p.provider, 'model': p.model,
-                               'pricing': p.pricing.model_dump(), 'model_url': p.model_url,
-                               'pricing_url': p.pricing_url} for role, p in profile.players.items()},
+                               'pricing': p.pricing.model_dump(), 'model_url': p.model_url, 'pricing_url': p.pricing_url,
+                               **({'thinking_level': p.thinking_level} if p.thinking_level is not None else {})}
+                        for role, p in profile.players.items()},
             'estimated_cost_is_not_billing_cap': True,
-            'live_command': 'python -m parallax_relay.realtime --live --profile dev-bridge-live-v1'}
+            'live_command': f'python -m parallax_relay.realtime --live --profile {profile.name}'}
 
 
 def make_live_agents(profile: Profile, environ: Mapping[str, str] | None = None) -> dict[str, HTTPAgent]:
@@ -123,5 +143,5 @@ def make_live_agents(profile: Profile, environ: Mapping[str, str] | None = None)
             raise ConfigError('Missing or invalid live provider credential')
         keys[player.api_key_env] = key
     return {role: HTTPAgent(p.provider, p.model, keys[p.api_key_env],
-                            timeout_seconds=profile.settings.phase_timeout_seconds)
+                            timeout_seconds=profile.settings.phase_timeout_seconds, thinking_level=p.thinking_level)
             for role, p in profile.players.items()}

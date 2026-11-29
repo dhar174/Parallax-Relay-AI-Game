@@ -73,6 +73,25 @@ class RealtimeReplyTests(unittest.TestCase):
         self.assertEqual(wire.validate_actions(WORKED_PROGRAM, Settings(window_ticks=43, action_points=7,
                                                                        max_commands=3)), 7)
 
+    def test_plan_diagnostics_only_include_a_host_reason_and_bounded_totals(self):
+        cases = (
+            ([action('untrusted-command')], wire.PlanRejection('unsupported_command')),
+            ([action('RUN', 0, 1)], wire.PlanRejection('run_direction')),
+            ([action('RUN', 1, 10**20)], wire.PlanRejection('run_ticks')),
+            ([action('RUN', 1, 10, 10)], wire.PlanRejection('jump_offset')),
+            ([action('WAIT', ticks=121)], wire.PlanRejection('wait_parameters')),
+            ([action('COLLECT', 1)], wire.PlanRejection('unused_parameters')),
+            ([], wire.PlanRejection('command_count', 0, 1)),
+            ([action('WAIT', ticks=1)] * 5, wire.PlanRejection('command_count', 5, 4)),
+            ([action('WAIT', ticks=120), action('VENT')], wire.PlanRejection('window_ticks', 121, 120)),
+            ([action('RUN', 1, 90, 0), action('REROUTE')], wire.PlanRejection('action_points', 10, 8)),
+        )
+        for program, diagnostic in cases:
+            with self.subTest(reason=diagnostic.reason):
+                with self.assertRaises(wire.ActionPlanError) as error:
+                    wire.validate_actions(program, SETTINGS)
+                self.assertEqual(error.exception.diagnostic, diagnostic)
+
     def test_strict_bounded_json_and_host_identity(self):
         speech = dict(request_id='slot', window=1, message='hi')
         commit = dict(request_id='slot', window=1, actions=[action('WAIT', ticks=1)], notes='')
@@ -199,7 +218,7 @@ class RealtimeAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(hashlib.sha256(rules.encode('utf-8')).hexdigest(), identity['system_rules_sha256'])
                 self.assertEqual(canonical_hash(schema), identity['response_schema_sha256_by_phase'][phase])
                 self.assertEqual(schema['additionalProperties'], False)
-                self.assertIn('flat floor', rules)
+                self.assertIn('sensor_format', rules)
                 for other in set(ROLES) - {role}:
                     self.assertNotIn(f'private-HUD-{other}', raw_prompt)
                     self.assertNotIn(f'private-note-{other}', raw_prompt)

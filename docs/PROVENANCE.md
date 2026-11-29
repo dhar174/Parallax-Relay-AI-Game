@@ -10,9 +10,16 @@ it includes room/objective identities and never belongs in a player request.
 The real-time launcher writes a versioned local journal with its own run ID and
 monotonic event sequence. `events.jsonl` contains the spectator projection,
 including dialogue, phase transitions and committed simulation samples.
-`feeds/` contains the PNGs sampled for each role and window.
+`feeds/` contains the exact input PNGs sampled for each role and window. With
+`realtime-player-v3`, these are the SPECTRA optical schematic, PYRA Thermal
+Bloom, and FLUX Circuit Relief. The private `role_observation` row records the
+HUD's `sensor_format` and an `image_sha256` of the PNG bytes. Earlier rows can
+omit these fields. The physics verifier checks the schedule and state hashes.
+The offline HTTP tests compare the PNGs and HUDs to the serialized requests.
 `private.jsonl` holds the effective settings, room and contract identities,
 host-assigned input sources, and private role and accounting records.
+For a profile with explicit Gemini thinking, its role source also records the
+selected `thinking_level`. Other and older sources may omit the field.
 `simulation.jsonl` holds the accepted schedule and state hashes for deterministic
 replay. `result.json` reports the final stop reason and completion state.
 
@@ -31,7 +38,11 @@ source marker identifies the checkout revision only. A clean local commit
 provides a reproducible source revision for a later demonstration.
 
 Each private `attempt_started` durably records its host-issued ID and quote
-before dispatch. A corresponding private `attempt` settles it. When the
+before dispatch. A corresponding private `attempt` settles it. If the commit
+validator rejects the plan, the attempt also carries a host-generated
+`plan_rejection` reason and, where applicable, bounded totals and limits.
+Older records omit this field. The spectator journal keeps the generic
+disposition, and raw rejected replies stay out of the recording. When the
 supervised launcher is interrupted or hits its wall deadline, the parent
 writes a sibling `*.supervision-<run-id>.json` receipt. It reports the last
 contiguous journaled tick and outstanding quotes from its own run. Partial

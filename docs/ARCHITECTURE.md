@@ -35,14 +35,16 @@ comparison clock advances neutral physics while keeping the sample fixed and
 submitted plans sealed. The renderer displays committed poses and events.
 Browser frame timing cannot affect physics.
 
-The real-time observation projection reuses the baseline PNG renderer. It gives
-each player its own horizontal schematic and a versioned physics HUD. The
-provider adapters use the selected request contract for instructions and output
-shape. Local manual input goes through the real-time validator and scheduler.
+The real-time observation projection gives each player a role-specific PNG and
+a versioned physics HUD from one sampled tick. SPECTRA uses the baseline optical
+renderer. PYRA and FLUX render Thermal Bloom and Circuit Relief from their own
+allowlisted samples. The provider adapters attach the observation's PNG and
+use the selected request contract for instructions and output shape. Local
+manual input goes through the real-time validator and scheduler.
 
 The loopback spectator reads committed events through a cursor API and fetches
-role feed PNGs by sampled window. It renders the scene in Canvas and DOM, with
-public dialogue and room events. It is a privileged local view. The browser can
+the saved player input PNGs by sampled window. It renders the scene in Canvas
+and DOM, with public dialogue and room events. It is a privileged local view. The browser can
 start or restart offline matches and submit controls in manual mode. Restart
 replaces the session on the same server after the prior worker stops. Each
 session has its own run ID, recording and manual request slots. On a server

@@ -71,7 +71,7 @@ class CircuitReliefTests(unittest.TestCase):
         sample = sample_flux_circuit(world)
         image = render_circuit_relief(sample)
 
-        world.heat += 7
+        world.heat -= physics.VENT_COOLING
         world.shard_collected = True
         world.robots['PYRA'].x += physics.TILE // 4
         world.robots['PYRA'].y += physics.BANK_HEIGHT

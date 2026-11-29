@@ -9,6 +9,8 @@ import base64
 import json
 import math
 import re
+from typing import Literal
+
 import httpx
 
 from .protocol import AgentRequest, ModelReply, Usage, response_schema
@@ -179,14 +181,18 @@ def _decode(provider: str, data: dict) -> ModelReply:
 
 class HTTPAgent:
     def __init__(self, provider: str, model: str, api_key: str, *,
-                 timeout_seconds: float = 60, client: httpx.AsyncClient | None = None):
+                 timeout_seconds: float = 60, client: httpx.AsyncClient | None = None,
+                 thinking_level: Literal['low', 'medium'] | None = None):
         if provider not in ENDPOINTS:
             raise ValueError('Unsupported provider')
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', model):
             raise ValueError('Use a bare model ID, not a path or URL')
         if not api_key or '\r' in api_key or '\n' in api_key:
             raise ValueError('Invalid credential format')
+        if thinking_level is not None and (provider != 'gemini' or thinking_level not in ('low', 'medium')):
+            raise ValueError('Explicit thinking level requires Gemini low or medium')
         self.provider, self.model = provider, model
+        self._thinking_level = thinking_level
         self._key = api_key
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=False)
@@ -229,6 +235,8 @@ class HTTPAgent:
                                      'responseMimeType': 'application/json',
                                      'responseJsonSchema': schema, 'candidateCount': 1},
             }
+            if self._thinking_level is not None:
+                body['generationConfig']['thinkingConfig'] = {'thinkingLevel': self._thinking_level.upper()}
         if not request.include_image:
             if self.provider == 'openai':
                 body['input'][0]['content'] = [p for p in body['input'][0]['content'] if p['type'] != 'input_image']

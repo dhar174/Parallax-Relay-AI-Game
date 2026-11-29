@@ -185,6 +185,33 @@ class CoordinationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((summary['calls_started'], summary['calls_reserved_total'], summary['calls_released'],
                           summary['reserved_calls']), (10, 18, 8, 0))
 
+    async def test_plan_rejection_stays_private_and_applies_for_one_window_without_history(self):
+        async def flux(request):
+            if request.phase == 'commit' and request.window in (1, 3):
+                return valid(request, actions=[dict(kind='RUN', direction=1, ticks=85, jump_at=0),
+                                               dict(kind='COLLECT', direction=None, ticks=None, jump_at=None)],
+                             notes='untrusted-rejected-notes')
+            return valid(request)
+
+        settings = Settings(communication_rounds=1, max_attempts=1, history_turns=0, max_estimated_cost_usd=None)
+        coordinator = self.coordinator({'FLUX': flux}, settings=settings, phases=REDUCED_PHASES)
+        expected = {'reason': 'action_points', 'actual': 10, 'limit': 8}
+        for window in (1, 2, 3, 5):
+            programs, _ = await coordinator.coordinate(observations(window), window, time.monotonic() + 5)
+            self.assertEqual(bool(programs['FLUX']), window not in (1, 3))
+            for role in ROLES:
+                for request in self.agents[role].requests[-2:]:
+                    prompt = json.loads(request.prompt_text())
+                    self.assertEqual(prompt['your_previous_commit_rejection'],
+                                     expected if window == 2 and role == 'FLUX' else None)
+                    self.assertEqual(prompt['your_recent_history'], [])
+                    self.assertNotIn('untrusted-rejected-notes', request.prompt_text())
+        self.assertEqual(coordinator.budget.calls_started, 24)
+        self.assertEqual([r['plan_rejection'] for r in coordinator.attempts if 'plan_rejection' in r],
+                         [expected, expected])
+        self.assertTrue(all('plan_rejection' not in row for kind, row in self.log if kind != 'attempt'))
+        self.assertNotIn('untrusted-rejected-notes', json.dumps(self.log))
+
     async def test_stale_cross_window_cross_session_and_other_roles_cannot_replace_commit(self):
         old = {}
         async def retained(req):

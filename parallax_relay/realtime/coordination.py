@@ -12,7 +12,7 @@ from ..budget import Budget, BudgetExceeded
 from ..money import json_fields
 from ..protocol import ModelReply, ROLES, ReplyValidationError
 from ..providers import ProviderError
-from .wire import make_request, parse
+from .wire import ActionPlanError, PlanRejection, make_request, parse
 
 
 FULL_PHASES = ('broadcast', 'negotiate', 'commit')
@@ -36,6 +36,7 @@ class _Outcome:
     retryable: bool = False
     retry_after: float = 0.0
     fatal: str | None = None
+    plan_rejection: PlanRejection | None = None
 
 
 class Coordinator:
@@ -64,6 +65,7 @@ class Coordinator:
         self.phase_records = []
         self.notes = dict.fromkeys(ROLES, '')
         self.histories = {role: [] for role in ROLES}
+        self._previous_commit_rejections: dict[str, PlanRejection] = {}
         self.dispositions = {}
         self._failures = dict.fromkeys(ROLES, 0)
         self._transports = {}
@@ -103,6 +105,8 @@ class Coordinator:
             return _Outcome('incomplete', retryable=True)
         try:
             value = parse(reply.text, request.phase, window, request.request_id, self.settings)
+        except ActionPlanError as exc:
+            return _Outcome(str(exc), plan_rejection=exc.diagnostic)
         except ReplyValidationError as exc:
             code = str(exc)
             return _Outcome(code, retryable=code in FORMAT_ERRORS)
@@ -190,6 +194,8 @@ class Coordinator:
                           latency_seconds=0.0 if dispatched_at is None else max(0.0, self.clock() - dispatched_at),
                           http_status=http_status,
                           usage=asdict(usage) if usage is not None else None, **settlement)
+            if outcome.plan_rejection is not None:
+                record['plan_rejection'] = asdict(outcome.plan_rejection)
             if dispatched_at is not None:
                 self.attempts.append(record)
             try:
@@ -228,8 +234,13 @@ class Coordinator:
     async def _phase(self, observations, window, tick, phase, messages, global_deadline):
         if self.clock() >= global_deadline:
             raise CoordinationStop('time_limit')
-        requests = {r: make_request(observations[r], phase, messages, self.histories[r],
-                                    self.notes[r], window, uuid4().hex, self.settings) for r in ROLES}
+        requests = {
+            role: make_request(
+                observations[role], phase, messages, self.histories[role], self.notes[role],
+                window, uuid4().hex, self.settings,
+                previous_commit_rejection=self._previous_commit_rejections.get(role),
+            ) for role in ROLES
+        }
         try:
             tickets = self.budget.reserve_phase(requests)
         except BudgetExceeded as exc:
@@ -320,6 +331,8 @@ class Coordinator:
         sample_ticks = [observations[r].hud.get('sample_tick') for r in ROLES]
         if any(type(tick) is not int or tick < 0 or tick != sample_ticks[0] for tick in sample_ticks):
             raise ValueError('Observations must share one simulation tick')
+        if self._last_window != window - 1:
+            self._previous_commit_rejections.clear()
         self._busy, self._last_window = True, window
         self.dispositions = {}
         messages = []
@@ -328,6 +341,10 @@ class Coordinator:
                 outcomes = await self._phase(observations, window, sample_ticks[0], phase, messages, deadline)
             if self.clock() >= deadline:
                 raise CoordinationStop('time_limit')
+            self._previous_commit_rejections = {
+                role: outcome.plan_rejection for role, outcome in outcomes.items()
+                if outcome.plan_rejection is not None
+            }
             programs = {}
             for role in ROLES:
                 result = outcomes[role]

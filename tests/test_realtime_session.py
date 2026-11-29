@@ -36,7 +36,7 @@ class RealtimeSessionTests(unittest.IsolatedAsyncioTestCase):
         config = Settings.offline().model_copy(update=settings)
         return driver.Session(self.out, 'reactive', config, paced=False)
 
-    def test_circuit_relief_uses_the_requested_window_without_changing_the_original_feed(self):
+    def test_circuit_relief_is_the_recorded_feed_for_the_requested_window(self):
         session = self.session()
         self.addCleanup(session.close)
         first = observe(session.world, 'FLUX', 1, session.settings)
@@ -50,6 +50,7 @@ class RealtimeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.feed('FLUX', 1), first.image_png)
         self.assertEqual(session.feed('FLUX', 2), second.image_png)
         self.assertEqual(session.illustrated_feed('FLUX', 1), render_circuit_relief(sample))
+        self.assertEqual(session.illustrated_feed('FLUX', 1), session.feed('FLUX', 1))
         self.assertNotEqual(session.illustrated_feed('FLUX', 1), session.illustrated_feed('FLUX', 2))
         self.assertIsNone(session.illustrated_feed('FLUX', 3))
 
@@ -65,8 +66,9 @@ class RealtimeSessionTests(unittest.IsolatedAsyncioTestCase):
             samples[window] = (observation.image_png, render_thermal_bloom(sample), heat)
             commands = {role: [{'kind': 'VENT'}] if role == 'PYRA' else [] for role in ROLES}
             self.assertTrue(any(event['kind'] == 'vented' for event in step(session.world, commands, 0)))
-        for window, (original, illustrated, heat) in samples.items():
-            self.assertEqual(session.feed('PYRA', window), original)
+        for window, (observed, illustrated, heat) in samples.items():
+            self.assertEqual(observed, illustrated)
+            self.assertEqual(session.feed('PYRA', window), illustrated)
             self.assertEqual(session.illustrated_feed('PYRA', window), illustrated)
             self.assertIn(f'Thermal reading {heat}', session.feed_description('PYRA', window))
         self.assertIsNone(session.illustrated_feed('PYRA', 3))
@@ -95,7 +97,7 @@ class RealtimeSessionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(f'{role} height 0.5 tiles', airborne)
                 for other in set(ROLES) - {role}:
                     self.assertNotIn(f'{other} height', airborne)
-                self.assertNotIn('height', session.feed_description(role, 3))
+                self.assertEqual(session.feed_description(role, 3), airborne)
                 with Image.open(BytesIO(session.illustrated_feed(role, 1))) as locked, \
                      Image.open(BytesIO(session.illustrated_feed(role, 2))) as unlocked:
                     box = ImageChops.difference(locked, unlocked).getbbox()
@@ -117,7 +119,7 @@ class RealtimeSessionTests(unittest.IsolatedAsyncioTestCase):
             make_clients.assert_not_called()
 
     async def test_live_session_obeys_supervisor_cutoff_before_opening_a_window(self):
-        profile = load_profile('dev-bridge-live-v1')
+        profile = load_profile('dev-bridge-live-v2')
         deadline = time.monotonic() - 1
         session = await asyncio.to_thread(driver.Session, self.out, 'live', profile.settings,
                                           profile=profile, outer_deadline=deadline)

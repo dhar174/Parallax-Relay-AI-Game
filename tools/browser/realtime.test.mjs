@@ -131,22 +131,27 @@ test('reactive spectator waits for Start and runs multiple real windows', {timeo
   const journal = await events(page);
   assert.ok(journal.some(event => event.kind === 'consequence' && event.event_kind === 'completed'), 'Actual team checkpoint');
   const picker = page.locator('#sensor-select');
+  assert.equal(await picker.locator('optgroup').getAttribute('label'), 'Player inputs');
+  assert.deepEqual(await picker.locator('optgroup option').allTextContents(),
+    ['SPECTRA · Optical feed', 'PYRA · Thermal Bloom', 'FLUX · Circuit Relief']);
   const sensorImage = page.locator('#sensor-image:visible');
   await page.setViewportSize({width: 390, height: 800});
-  for (const [role, view, title, capture] of [
-    ['FLUX', 'FLUX_RELIEF', 'Circuit Relief', 'flux-circuit-relief-mobile'],
-    ['PYRA', 'PYRA_BLOOM', 'Thermal Bloom', 'pyra-thermal-bloom-mobile'],
+  for (const [role, title, capture] of [
+    ['FLUX', 'Circuit Relief', 'flux-circuit-relief-mobile'],
+    ['PYRA', 'Thermal Bloom', 'pyra-thermal-bloom-mobile'],
   ]) {
     const sample = journal.findLast(event => event.kind === 'observation' && event.role === role);
-    await picker.selectOption(view);
+    const fetched = page.waitForResponse(origin + `api/feed/${role}/${sample.window}`);
+    await picker.selectOption(role);
+    assert.equal((await fetched).status(), 200);
     await sensorImage.waitFor();
     const description = await sensorImage.getAttribute('alt');
-    assert.match(description, new RegExp(title + ' illustration for window ' + sample.window));
+    assert.match(description, new RegExp(title + ' player input for window ' + sample.window));
     if (role === 'PYRA') assert.match(description, /Thermal reading 3 at motor column 4/);
     assert.match(description, new RegExp(role + ' height -?\\d+(?:\\.\\d+)? tiles'));
     assert.match(description, /Exit (locked|unlocked)\./);
     assert.match(await page.locator('#sensor-caption').textContent(), new RegExp('Sampled at tick ' + sample.tick));
-    const illustratedSrc = await sensorImage.getAttribute('src');
+    assert.match(await page.locator('#sensor-caption').textContent(), /Player input/);
     const size = await sensorImage.evaluate(async image => {
       await image.decode();
       return {native: [image.naturalWidth, image.naturalHeight], right: image.getBoundingClientRect().right,
@@ -171,12 +176,11 @@ test('reactive spectator waits for Start and runs multiple real windows', {timeo
     await zoom.click();
     assert.equal(await zoom.getAttribute('aria-pressed'), 'false');
     assert.equal(await scroll.evaluate(node => node.scrollLeft), 0);
-    await picker.selectOption(role);
-    await sensorImage.waitFor();
-    assert.match(await sensorImage.getAttribute('alt'), new RegExp('original sensor observation for window ' + sample.window));
-    assert.notEqual(await sensorImage.getAttribute('src'), illustratedSrc);
-    assert.equal(await details.isVisible(), false);
   }
+  await picker.selectOption('SPECTRA');
+  await sensorImage.waitFor();
+  assert.match(await sensorImage.getAttribute('alt'), /SPECTRA Optical feed player input/);
+  assert.equal(await page.locator('#sensor-details').isVisible(), false);
   await page.setViewportSize({width: 1280, height: 800});
   await page.locator('#sensor-select').selectOption('SPECTATOR');
   await screenshot(page, 'reactive-complete');
@@ -185,6 +189,9 @@ test('reactive spectator waits for Start and runs multiple real windows', {timeo
   await page.waitForFunction(count => document.querySelectorAll('#transcript [data-seq]').length >= count, beforeReload.length);
   const afterReload = await page.locator('#transcript [data-seq]').evaluateAll(nodes => nodes.map(node => node.dataset.seq));
   assert.deepEqual(afterReload, beforeReload, 'Reload restores each published message once');
+  const latestGroup = page.locator('#transcript section').last();
+  const latestFirst = await latestGroup.locator('article').first().locator('p').textContent();
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), latestFirst);
   const finishedRun = await page.locator('#run-id').textContent();
   await page.getByRole('button', {name: 'Restart Match'}).click();
   await page.locator('#tick').filter({hasText: /^0$/}).waitFor();
@@ -331,8 +338,8 @@ test('baseline launcher waits for Start and publishes a real fixture resolution'
   const origin = await server(t, 'baseline');
   const page = await pageFor(t, origin, {width:1280, height:800});
   await page.locator('#connection').filter({hasText: /^Connected$/}).waitFor();
-  assert.ok(await page.locator('#circuit-relief-option').evaluate(option => option.hidden && option.disabled));
-  assert.ok(await page.locator('#thermal-bloom-option').evaluate(option => option.hidden && option.disabled));
+  assert.deepEqual(await page.locator('#sensor-select optgroup option').allTextContents(),
+    ['SPECTRA · Optical feed', 'PYRA · Thermal feed', 'FLUX · Circuit feed']);
   const before = await events(page);
   await page.waitForTimeout(500);
   assert.equal((await events(page)).filter(event => event.kind === 'window_started').length, 0);
@@ -399,9 +406,43 @@ async function loadSpeechFixture(page, {world = speechWorld([768, 768, 768]), sp
 
 async function bubbleScroll(page) {
   return page.locator('.bubble.speaking .bubble-message').evaluateAll(nodes => nodes.map(node => ({
-    top: node.scrollTop, end: node.scrollHeight - node.clientHeight, font: parseFloat(getComputedStyle(node).fontSize),
+    role: node.closest('.bubble').dataset.bubble, top: node.scrollTop,
+    end: node.scrollHeight - node.clientHeight, font: parseFloat(getComputedStyle(node).fontSize),
   })));
 }
+
+test('broadcasts appear one at a time in journal order across windows', {timeout:45000}, async t => {
+  const origin = await server(t, 'manual');
+  const page = await pageFor(t, origin, {width: 320, height: 780});
+  const journal = await loadSpeechFixture(page, {speech: {...longSpeech, PYRA: 'Ready.'}});
+  const speakers = async () => (await bubbleScroll(page)).map(row => row.role);
+  assert.deepEqual(await speakers(), ['SPECTRA']);
+  await page.clock.runFor(6000);
+  const [spectra] = await bubbleScroll(page);
+  assert.ok(spectra.top > 0 && spectra.top < spectra.end);
+
+  journal.push({kind: 'phase_open', window: 2, phase: 'broadcast'},
+    {kind: 'dialogue', role: 'SPECTRA', text: 'Window two.', window: 2, phase: 'broadcast'});
+  await page.waitForFunction(() => document.querySelectorAll('#transcript article').length === 4);
+  assert.deepEqual(await speakers(), ['SPECTRA']);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), longSpeech.SPECTRA);
+
+  await page.clock.fastForward(30_000);
+  assert.deepEqual(await speakers(), ['PYRA']);
+  assert.equal((await bubbleScroll(page))[0].end, 0);
+  await page.clock.runFor(1000);
+  assert.deepEqual(await speakers(), ['PYRA'], 'A short message gets time to read');
+  await page.clock.runFor(1200);
+  assert.deepEqual(await speakers(), ['FLUX']);
+  await page.clock.runFor(6000);
+  const [flux] = await bubbleScroll(page);
+  assert.ok(flux.top > 0 && flux.top < flux.end);
+  await page.clock.fastForward(30_000);
+  assert.deepEqual(await speakers(), ['SPECTRA']);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), 'Window two.');
+  await page.clock.runFor(2200);
+  assert.deepEqual(await speakers(), []);
+});
 
 async function assertBubblesFit(page) {
   const {viewport, boxes, overflow} = await page.evaluate(() => {
@@ -412,7 +453,7 @@ async function assertBubblesFit(page) {
     return {viewport, boxes, overflow: document.documentElement.scrollWidth - innerWidth};
   });
   assert.ok(overflow <= 1, 'Speech does not widen the page');
-  assert.ok(boxes.length >= 3);
+  assert.ok(boxes.length > 0);
   for (const [i, box] of boxes.entries()) {
     assert.ok(box.left >= viewport.left && box.right <= viewport.right &&
       box.top >= viewport.top && box.bottom <= viewport.bottom, `Bubble ${i} is inside the stage`);
@@ -452,7 +493,7 @@ async function assertPresentationControlsFit(page) {
 }
 
 for (const scenario of ['robot', 'short', 'movement']) {
-  test(`crowded follow speech stays usable during ${scenario}`, {timeout:45000}, async t => {
+  test(`follow speech stays usable during ${scenario}`, {timeout:45000}, async t => {
     const origin = await server(t, 'manual');
     const width = scenario === 'movement' ? 780 : 568;
     const height = scenario === 'short' ? 200 : 320;
@@ -490,22 +531,20 @@ test('long released speech is visible and intact on a narrow stage', {timeout:45
   const origin = await server(t, 'manual');
   const page = await pageFor(t, origin, {width: 320, height: 780});
   const journal = await loadSpeechFixture(page);
-  for (const role of speechRoles) {
-    const text = page.locator(`[data-bubble="${role}"] .bubble-message`);
-    assert.ok(await text.isVisible(), `${role}'s bubble should show speech at 320px`);
-    assert.equal(await text.textContent(), longSpeech[role]);
-  }
+  const text = page.locator('.bubble.speaking .bubble-message');
+  assert.ok(await text.isVisible(), 'Speech is visible at 320px');
+  assert.equal(await text.textContent(), longSpeech.SPECTRA);
   await assertBubblesFit(page);
   assert.ok(await page.evaluate(() => {
     const artTop = document.querySelector('.robot-art').getBoundingClientRect().top;
     return [...document.querySelectorAll('.bubble.speaking')].every(node => node.getBoundingClientRect().bottom <= artTop);
-  }), 'Crowded bubbles leave the grounded robots visible');
+  }), 'Speech leaves the grounded robots visible');
   await page.screenshot({path: join(output, 'speech-320.png')});
   const initial = await bubbleScroll(page);
   assert.ok(initial.every(row => row.top === 0 && row.end > 0 && row.font >= 16));
   await page.clock.fastForward(6000);
   const scrolled = await bubbleScroll(page);
-  assert.ok(scrolled.every(row => row.top > 0 && row.top < row.end), 'All three bubbles scroll concurrently');
+  assert.ok(scrolled[0].top > 0 && scrolled[0].top < scrolled[0].end, 'The active bubble scrolls');
 
   const feed = page.getByLabel('Choose view');
   await feed.selectOption('PYRA');
@@ -536,8 +575,10 @@ test('long released speech is visible and intact on a narrow stage', {timeout:45
   await assertBubblesFit(page);
 
   await page.getByRole('button', {name: 'Resume scrolling'}).click();
-  await page.clock.fastForward(60_000);
-  assert.ok((await bubbleScroll(page)).every(row => Math.abs(row.top - row.end) <= 1), 'Every bubble reaches its final line');
+  for (const role of ['PYRA', 'FLUX']) {
+    await page.clock.fastForward(30_000);
+    assert.equal(await text.textContent(), longSpeech[role]);
+  }
 
   const read = page.getByRole('button', {name: 'Read speech'});
   await read.focus();
@@ -570,10 +611,11 @@ test('long released speech is visible and intact on a narrow stage', {timeout:45
   await page.setViewportSize({width: 1280, height: 800});
   await page.getByRole('button', {name: 'Room overview'}).click();
   await textSize.selectOption('normal');
+  await page.clock.fastForward(30_000);
   assert.equal(await page.locator('[data-bubble="SPECTRA"] .bubble-message').textContent(), nextText);
   assert.equal(await page.locator('#bubbles img').count(), 0);
   assert.equal(await page.evaluate(() => window.__speechExecuted), undefined);
-  assert.deepEqual(await bubbleScroll(page), [{top: 0, end: 0, font: 16}], 'Entire short message fits at desktop size');
+  assert.deepEqual(await bubbleScroll(page), [{role: 'SPECTRA', top: 0, end: 0, font: 16}], 'Entire short message fits at desktop size');
   await assertBubblesFit(page);
 });
 
@@ -583,37 +625,29 @@ test('reduced motion stops automatic bubble scrolling until the viewer resumes',
   await loadSpeechFixture(page);
   assert.ok(await page.getByRole('button', {name: 'Resume scrolling'}).isVisible());
   await page.clock.fastForward(6000);
-  assert.ok((await bubbleScroll(page)).every(row => row.top === 0 && row.end > 0));
+  const [paused] = await bubbleScroll(page);
+  assert.ok(paused.role === 'SPECTRA' && paused.top === 0 && paused.end > 0);
+  await page.clock.fastForward(60_000);
+  assert.deepEqual(await bubbleScroll(page), [paused], 'The queue stays paused after the reading time elapses');
   await page.getByRole('button', {name: 'Resume scrolling'}).click();
   await page.clock.fastForward(6000);
-  assert.ok((await bubbleScroll(page)).every(row => row.top > 0));
+  assert.ok((await bubbleScroll(page))[0].top > 0);
 });
 
-for (const compact of [true, false]) {
-  const layout = compact ? 'compact' : 'regular';
-  test(`${layout} speech bubbles keep their rows when speakers cross`, {timeout:45000}, async t => {
-    const origin = await server(t, 'manual');
-    const page = await pageFor(t, origin, {width: 320, height: 780});
-    const speech = compact ? longSpeech : {...longSpeech, PYRA: 'The vent is ready.'};
-    // Put the regular case near the top edge so nearby placement uses different rows.
-    const elevation = compact ? 0 : 1280;
-    const journal = await loadSpeechFixture(page, {world: speechWorld([756, 768, 780], elevation), speech});
-    assert.equal(await page.locator('#bubbles[data-compact]').count(), Number(compact));
-    await page.clock.fastForward(6000);
-    const scrolling = (await bubbleScroll(page)).filter(row => row.end > 0);
-    assert.equal(scrolling.length, compact ? 3 : 2);
-    assert.ok(scrolling.every(row => row.top > 0 && row.top < row.end));
-
-    const rowPositions = () => page.locator('.bubble.speaking').evaluateAll(nodes =>
-      Object.fromEntries(nodes.map(node => [node.dataset.bubble, node.offsetTop])));
-    const before = await rowPositions();
-    // Reverse the robots' horizontal order with roughly two pixels of movement.
-    journal.push({kind: 'state', world: speechWorld([780, 768, 756], elevation)});
-    await page.waitForFunction(() => document.querySelector('[data-robot="SPECTRA"]').dataset.x === '780');
-    assert.deepEqual(await rowPositions(), before, 'Every speaker stays in the same row');
-    await assertBubblesFit(page);
-  });
-}
+test('the active bubble keeps reading progress when robots cross', {timeout:45000}, async t => {
+  const origin = await server(t, 'manual');
+  const page = await pageFor(t, origin, {width: 320, height: 780});
+  const journal = await loadSpeechFixture(page, {world: speechWorld([756, 768, 780], 1280)});
+  await page.clock.fastForward(6000);
+  const [before] = await bubbleScroll(page);
+  assert.ok(before.top > 0 && before.top < before.end);
+  journal.push({kind: 'state', world: speechWorld([780, 768, 756], 1280)});
+  await page.waitForFunction(() => document.querySelector('[data-robot="SPECTRA"]').dataset.x === '780');
+  const [after] = await bubbleScroll(page);
+  assert.equal(after.role, before.role);
+  assert.ok(after.top >= before.top, 'Crossing does not reset the active message');
+  await assertBubblesFit(page);
+});
 
 function presentationFixture() {
   const world = speechWorld([128, 1024, 3000]);

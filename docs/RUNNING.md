@@ -18,11 +18,20 @@ manual and reactive controls, and record verification. To inspect the proposed
 paid run configuration locally, use:
 
 ```bash
-python -m parallax_relay.realtime --profile dev-bridge-live-v1 --check
+python -m parallax_relay.realtime --profile dev-bridge-live-v2 --check
 ```
 
-The check requires no credentials and makes no provider requests. A paid run
-requires separate explicit authorization for the roster and effective limits.
+The check requires no credentials and makes no provider requests. The v2 profile
+allows up to seven windows, one discussion round, and 42 provider attempts. It
+keeps the 20-second phase timeout, 240-second overall deadline, and $1 local
+estimated-spend limit. A paid run requires separate explicit authorization for
+the roster and effective limits.
+
+Use `dev-bridge-hydrogen-v2` with the same check command to inspect the low
+thinking Hydrogen profile for FLUX. The separate
+`dev-bridge-hydrogen-medium-v2` profile selects medium thinking. Both keep the
+v2 roster for SPECTRA and PYRA and the same time, attempt, and estimated-spend
+limits.
 
 ## Offline modes
 

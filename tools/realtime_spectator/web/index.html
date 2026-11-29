@@ -27,11 +27,11 @@
           <label class="feed-picker"><span class="visually-hidden">Choose view</span>
             <select id="sensor-select" aria-label="Choose view">
               <option value="SPECTATOR">Spectator view</option>
-              <option value="SPECTRA">SPECTRA · Optical feed</option>
-              <option id="thermal-bloom-option" value="PYRA_BLOOM" hidden disabled>PYRA · Thermal Bloom</option>
-              <option value="PYRA">PYRA · Original thermal feed</option>
-              <option id="circuit-relief-option" value="FLUX_RELIEF" hidden disabled>FLUX · Circuit Relief</option>
-              <option value="FLUX">FLUX · Original circuit feed</option>
+              <optgroup label="Player inputs">
+                <option value="SPECTRA">SPECTRA · Optical feed</option>
+                <option value="PYRA">PYRA · Thermal feed</option>
+                <option value="FLUX">FLUX · Circuit feed</option>
+              </optgroup>
             </select>
           </label>
           <div class="scene-actions"><a href="#dialogue-heading" class="jump-link">Dialogue <span aria-hidden="true">↓</span></a><button id="zoom" type="button" aria-pressed="false">Enlarge room</button></div>

@@ -23,26 +23,32 @@ fixture exercises the scheduler and puzzle. Real-time model cooperation requires
 separate evaluation.
 
 The **Relay team** cards show readiness during each discussion phase. The stage
-shows positions and speech bubbles as the simulation runs. Long bubbles wrap
-and advance a line at a time, including when several robots speak together.
+shows positions and displays one public message at a time in release order
+(SPECTRA, PYRA, then FLUX when all three speak). Long messages wrap and scroll
+a line at a time. Short messages stay up long enough to read. Incoming messages
+wait behind the current speaker, and the full batch appears in **Public dialogue**
+as soon as it is released. The match keeps running while the bubbles play.
 Below the stage, use **Text size** or **Pause scrolling** to adjust the display.
-If your device prefers reduced motion, scrolling starts paused. **Read speech**
-opens the latest completed public message with **Previous** and **Next** for
-earlier or newly released messages. The match keeps running while you read.
+Pausing also holds the queue. If your device prefers reduced motion, the queue
+starts paused. **Read speech** opens the latest released message with **Previous**
+and **Next** for earlier or newly released messages. Opening the dashboard during
+or after a match starts the bubbles with the latest available conversation.
 
 **Public dialogue** and **Room events** show the discussion and physical
-consequences. Use **Choose view** to inspect the optical, thermal, or circuit PNG
-sampled at the start of the current window. In Raised Span, **FLUX · Circuit
-Relief** illustrates the sampled power route and energy cell against blurred
-scenery. The S, P, and F contact marks show each robot's column. Teammates'
-heights are schematic. **PYRA · Thermal Bloom** shows the motor's heat as a
-halo and a numbered, segmented meter. Both shrink as the motor cools. The
-**Original circuit feed** and **Original thermal feed** options show exactly
-the PNGs used by FLUX and PYRA. The illustrated views show the exit lamp at the
-sampled window. The text below each illustration gives the robot columns, the
-selected robot's height from deck level, and the sensor reading. On a narrow
-screen, select **Enlarge image** and scroll horizontally to inspect the artwork
-at its original size. Select **Spectator view** to watch the whole room.
+consequences. Use **Choose view → Player inputs** for each role's 850 × 295 PNG
+from the start of the current decision window. **SPECTRA · Optical feed** marks
+the shard. **PYRA · Thermal Bloom** shows motor heat as a halo and a numbered
+meter. **FLUX · Circuit Relief** shows the power route and energy cell against
+blurred scenery. The S, P, and F contact marks show each robot's column, and
+both illustrations show the exit lamp at the sampled window. Teammates' heights
+are schematic. On a narrow screen, select **Enlarge image** and scroll sideways
+to inspect the illustrations at their original size.
+
+Live requests pair the PNG with the role's text HUD and discussion context.
+The run's `feeds/` folder saves the exact sampled PNGs, and `private.jsonl`
+records their hashes with the HUDs. The dashboard loads those saved images and
+adds a readable description for the viewer. Select **Spectator view** to watch
+the whole room.
 Open **Released plans** to check the programs and their shared
 start tick.
 
@@ -187,18 +193,38 @@ reservation for the opening broadcast, remaining estimated headroom, and the
 proposed launch command. It uses the local proposal and makes no provider calls.
 
 ```bash
-python -m parallax_relay.realtime --profile dev-bridge-live-v1 --check
+python -m parallax_relay.realtime --profile dev-bridge-live-v2 --check
 ```
 
 | Setting | Proposed value |
 |---|---|
 | SPECTRA and PYRA | Independent OpenAI `gpt-6-luna` contexts |
 | FLUX | Gemini `gemini-3.5-flash-lite` |
-| Windows | At most four, 120 ticks each, at 60 Hz |
-| Provider attempts | At most 36, one per role in each of three phases per window |
+| Windows | At most seven, 120 ticks each, at 60 Hz |
+| Discussion | Broadcast then commit, with physics frozen during both phases |
+| Provider attempts | At most 42, one per role per phase, with no retries |
 | Time | 20 seconds per phase, 240 seconds total, with up to five seconds of cooperative cleanup |
 | Token limits for accounting | 4,096 output tokens and an 8,192 image-token reserve per attempt |
 | Spend estimate | $1.00 maximum local estimate. Provider billing can differ. |
+
+The `dev-bridge-live-v1` profile is still available for the original four-window,
+36-attempt configuration with broadcast, negotiation, and commitment. In v2, the
+overall deadline or budget can end the match before the seventh window.
+
+The separate `dev-bridge-hydrogen-v2` profile selects Gemini 4 Hydrogen for
+FLUX with low thinking. `dev-bridge-hydrogen-medium-v2` is the explicit
+alternative if low thinking proves inadequate. Both use the v2 limits and
+keep SPECTRA and PYRA on independent Luna contexts. Each match uses the
+selected level throughout. Hydrogen's Standard rates are $1.50 input and $7.50
+output per million tokens, including thinking on the output side.
+[Google's Hydrogen rates](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen)
+
+See the [November 29 run with illustrated player inputs](verification/2026-11-29-raised-span-hydrogen-low-illustrated-feeds.md).
+
+```bash
+python -m parallax_relay.realtime --profile dev-bridge-hydrogen-v2 --check
+python -m parallax_relay.realtime --profile dev-bridge-hydrogen-medium-v2 --check
+```
 
 The standard list rates checked on November 20 are $0.10 input and $0.50 output
 per million tokens for Luna, and $0.30 input and $2.50 output per million for
@@ -207,9 +233,12 @@ authorized run. [OpenAI model and pricing](https://developers.openai.com/api/doc
 · [Google standard pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
 
 The initial latency target is at least 90% of attempts within 15 seconds.
-In the historical-delay offline rehearsal, 24 of 27 attempts finished within
+In the original historical-delay offline rehearsal, 24 of 27 attempts finished within
 15 seconds (88.9%), below the 90% target. Each discussion and action cycle
 took roughly 23–25 seconds. [Development-room timing trials](verification/2026-11-20-realtime-playtest.md)
+
+The v2 offline rehearsal reproduced FLUX's fourth-window rejection and reached
+team extraction in window seven. [November 25 v2 verification](verification/2026-11-25-raised-span-live-v2.md)
 
 Any provider invocation requires separate explicit approval for one paid run
 with this roster and these bounds. Revalidate model availability and the dated
