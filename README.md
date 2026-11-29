@@ -156,7 +156,8 @@ requests. Diagnostic fixtures do not establish model ability or benchmark result
 ## Current limits and direction
 
 The turn-based catalog has nine curated rooms. Three development rooms support
-tuning and six held-out rooms require registered confirmation. Host certificates
+tuning. The six held-out rooms require registered protocol-2 confirmation or
+[protocol-3 exploratory validation](docs/EXPLORATORY_STUDY.md). Host certificates
 establish solvability, and the original fixed script serves as a Split Span
 memorization control. The real-time demo runs in a separate development room.
 Speech synthesis, further physics rooms, and evaluation of real-time model
