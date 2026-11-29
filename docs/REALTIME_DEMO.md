@@ -219,6 +219,8 @@ selected level throughout. Hydrogen's Standard rates are $1.50 input and $7.50
 output per million tokens, including thinking on the output side.
 [Google's Hydrogen rates](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen)
 
+See the [November 29 run with illustrated player inputs](verification/2026-11-29-raised-span-hydrogen-low-illustrated-feeds.md).
+
 ```bash
 python -m parallax_relay.realtime --profile dev-bridge-hydrogen-v2 --check
 python -m parallax_relay.realtime --profile dev-bridge-hydrogen-medium-v2 --check
