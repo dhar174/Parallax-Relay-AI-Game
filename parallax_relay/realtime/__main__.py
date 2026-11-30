@@ -120,6 +120,8 @@ def _live_child():
 
 
 def main(argv=None):
+    from .two_route import MISSING_CALLOUT_POLICIES, Trial
+
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--offline', choices=('reactive', 'manual', 'baseline', 'test', 'two-route'))
@@ -140,6 +142,10 @@ def main(argv=None):
     parser.add_argument('--viable-route', choices=('left', 'right'), help='Closed circuit in the offline two-route room.')
     parser.add_argument('--first-callout-delay', type=float, metavar='SECONDS',
                         help='Delay the first FLUX broadcast in the offline two-route room.')
+    parser.add_argument('--missing-callout', choices=MISSING_CALLOUT_POLICIES,
+                        help='Opening fallback when FLUX is silent in the offline two-route room.')
+    parser.add_argument('--suppress-callout', action='store_true', default=None,
+                        help='Mute all FLUX broadcasts and skip the injected delay in the offline two-route room.')
     args = parser.parse_args(argv)
     overrides = {k: getattr(args, k) for k in ('clock_mode', 'window_ticks', 'max_windows',
                 'action_points', 'phase_timeout_seconds', 'communication_rounds') if getattr(args, k) is not None}
@@ -147,7 +153,9 @@ def main(argv=None):
         parser.error('--check and --live require a named profile')
     if overrides and args.offline not in ('reactive', 'manual', 'test', 'two-route'):
         parser.error('Physics tuning flags require an offline physics run')
-    if args.offline != 'two-route' and (args.viable_route is not None or args.first_callout_delay is not None):
+    trial_options = {key: getattr(args, key) for key in ('viable_route', 'first_callout_delay',
+                     'missing_callout', 'suppress_callout') if getattr(args, key) is not None}
+    if args.offline != 'two-route' and trial_options:
         parser.error('Circuit and callout controls require --offline two-route')
     if args.offline == 'two-route' and overrides.keys() - {'phase_timeout_seconds'}:
         parser.error('The two-route playtest only varies the phase timeout')
@@ -187,10 +195,7 @@ def main(argv=None):
             return outcome.exit_code
         trial = None
         if args.offline == 'two-route':
-            from .two_route import Trial
-
-            trial = Trial(**{key: getattr(args, key) for key in ('viable_route', 'first_callout_delay')
-                             if getattr(args, key) is not None})
+            trial = Trial(**trial_options)
             defaults = Settings.offline('reactive').model_dump()
             defaults['max_windows'] = 5
         else:

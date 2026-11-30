@@ -19,6 +19,7 @@ CENTER = 6 * p.TILE
 START_BANK = p.Solid('island', 9 * p.TILE // 2, 15 * p.TILE // 2, p.FALL_LIMIT - p.HEIGHT, 0)
 MOTOR_REACH = p.TILE // 2
 DEFAULT_ROUTE = 'left'
+MISSING_CALLOUT_POLICIES = ('guess-left', 'hold-one-window')
 START_OFFSETS = dict(zip(ROLES, (-p.HALF_WIDTH, 0, p.HALF_WIDTH)))
 
 
@@ -59,12 +60,16 @@ def _route_geometry() -> dict:
 class Trial:
     viable_route: str = 'right'
     first_callout_delay: float = 0.45
+    missing_callout: str = 'guess-left'
+    suppress_callout: bool = False
 
     def __post_init__(self):
         if self.viable_route not in ROUTES:
             raise ValueError('Unknown viable route')
         if not math.isfinite(self.first_callout_delay) or not 0 <= self.first_callout_delay <= 600:
             raise ValueError('Expected a first callout delay between 0 and 600 seconds')
+        if self.missing_callout not in MISSING_CALLOUT_POLICIES:
+            raise ValueError('Unknown missing-callout policy')
 
 
 @dataclass
@@ -236,7 +241,7 @@ def _run_to(x: int, target: int) -> dict:
     return _command('RUN', direction=1 if distance > 0 else -1, ticks=abs(distance) // p.DRIVE)
 
 
-def _plan(request, circuit: str | None) -> list[dict]:
+def _plan(request, circuit: str | None, missing_callout: str) -> list[dict]:
     hud = request.observation.hud
     x = hud['self']['x']
     powered = hud['powered_route']
@@ -259,6 +264,8 @@ def _plan(request, circuit: str | None) -> list[dict]:
 
     announced = next((name for message in request.messages for name, callout in _CALLOUTS.items()
                       if message.role == 'FLUX' and message.text == callout), None)
+    if request.window == 1 and missing_callout == 'hold-one-window' and not (circuit or announced):
+        return []
     route = hud['routes'][circuit or announced or DEFAULT_ROUTE]
     target = route['motor'] + START_OFFSETS[request.role]
     if x != target:
@@ -271,26 +278,34 @@ def _plan(request, circuit: str | None) -> list[dict]:
 class TrialAgent:
     """The circuit choice reaches other fixtures only through admitted chat."""
 
-    def __init__(self, role: str, first_callout_delay: float, paced: bool):
+    def __init__(self, role: str, *, first_callout_delay: float, missing_callout: str,
+                 suppress_callout: bool, paced: bool):
         self.role = role
         self.first_callout_delay = first_callout_delay
+        self.missing_callout = missing_callout
+        self.suppress_callout = suppress_callout
         self.paced = paced
 
     async def respond(self, request) -> ModelReply:
         if request.role != self.role:
             raise ValueError('Request assigned to a different player')
-        delay = (self.first_callout_delay if self.role == 'FLUX' and request.phase == 'broadcast'
-                 and request.window == 1 else 0.15 if self.paced else 0.0)
+        delay = 0.15 if self.paced else 0.0
+        if (self.role == 'FLUX' and request.phase == 'broadcast' and request.window == 1
+                and not self.suppress_callout):
+            delay = self.first_callout_delay
         if delay:
             await asyncio.sleep(delay)
         circuit = _read_circuit(request.observation.image_png) if self.role == 'FLUX' else None
         body = {'request_id': request.request_id, 'window': request.window}
         if request.phase == 'commit':
-            body.update(actions=_plan(request, circuit) or [_command('WAIT', ticks=1)], notes='')
-        elif circuit and not request.observation.hud['powered_route']:
+            actions = _plan(request, circuit, self.missing_callout)
+            body.update(actions=actions or [_command('WAIT', ticks=1)], notes='')
+        elif circuit and not self.suppress_callout and not request.observation.hud['powered_route']:
             body['message'] = _CALLOUTS[circuit]
         elif request.window == 1 and self.role == 'SPECTRA':
-            body['message'] = 'Awaiting FLUX. Left if we hear nothing.'
+            body['message'] = ('Awaiting FLUX. Holding this window if we hear nothing.'
+                               if self.missing_callout == 'hold-one-window' else
+                               'Awaiting FLUX. Left if we hear nothing.')
         else:
             body['message'] = ''
         return ModelReply(json.dumps(body), Usage(0, 0))

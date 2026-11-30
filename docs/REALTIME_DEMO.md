@@ -195,6 +195,25 @@ the same wall-clock response deadlines. The room uses one broadcast, sealed
 commitment, a frozen discussion clock, and at most five 120-tick action windows.
 See the [offline timing results](verification/2026-11-29-two-route-callout.md).
 
+Add `--missing-callout hold-one-window` to hold SPECTRA and PYRA at the fork
+when the first broadcast closes without a FLUX callout. In window 2 they
+follow a fresh callout when available and try left otherwise. FLUX continues
+to act from its circuit feed. Omitting the option keeps `guess-left`.
+Use `--suppress-callout` to make FLUX silent in every window while it still
+submits actions. This flag takes precedence over the injected delay.
+
+Run the paced comparison across both policies, both routes, both cutoffs,
+and the four callout conditions with a fresh, local output directory.
+
+```bash
+python scripts/compare_two_route_fallbacks.py --out runs/two-route-fallbacks
+```
+
+The runner records one case at a time and verifies each replay. `summary.json`
+reports opening movement, motor approaches, callout admission, elapsed time,
+and extraction or the terminal stop. Keep recordings and sampled feeds local.
+See the [paced fallback comparison](verification/2026-11-30-two-route-fallbacks.md).
+
 ## Verify a physics recording
 
 Use the output directory printed by the launcher in place of `PATH`. Individual
