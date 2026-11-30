@@ -18,8 +18,11 @@ published by a role becomes public.
 The offline two-route development room uses the same reply shapes and barriers
 with a `two-route-hud-v1` sample and room-specific schematic PNGs. Only FLUX's
 PNG shows the closed circuit before power is transferred. PYRA sees the motor
-heat readings, and SPECTRA sees the shard sites. A teammate receives FLUX's
-route choice through the public dialogue released by the host.
+heat readings, and SPECTRA sees the shard sites. Teammates receive FLUX's route
+choice through public dialogue. Starting in window 2, the opt-in offline recovery
+uses FLUX's position in each teammate's own window-opening image if the bridge
+is unpowered and the current window has no admitted callout. The circuit data
+stays private.
 
 Since `realtime-player-v2`, `your_previous_commit_rejection` is null or reports the
 validator's reason for rejecting that role's plan in the previous window. The

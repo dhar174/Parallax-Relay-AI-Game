@@ -91,7 +91,9 @@ class Session:
                              rates={r: v.model_dump() for r, v in profile.rates.items()} if profile else {},
                              **({'two_route': {**initial_config, 'first_callout_delay': trial.first_callout_delay,
                                                'missing_callout': trial.missing_callout,
-                                               'suppress_callout': trial.suppress_callout}}
+                                               'suppress_callout': trial.suppress_callout,
+                                               'follow_flux': trial.follow_flux,
+                                               'stop_flux_at_fork': trial.stop_flux_at_fork}}
                                 if trial else {}))
 
     def _source(self, role):
@@ -279,7 +281,9 @@ class Session:
                 role: two_route.TrialAgent(
                     role, first_callout_delay=self.trial.first_callout_delay,
                     missing_callout=self.trial.missing_callout,
-                    suppress_callout=self.trial.suppress_callout, paced=self.paced)
+                    suppress_callout=self.trial.suppress_callout, paced=self.paced,
+                    follow_flux=self.trial.follow_flux and role != 'FLUX',
+                    stop_flux_at_fork=self.trial.stop_flux_at_fork and role == 'FLUX')
                 for role in ROLES
             }
         elif self.mode == 'test':
