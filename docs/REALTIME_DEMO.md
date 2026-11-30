@@ -212,6 +212,7 @@ python scripts/compare_two_route_fallbacks.py --out runs/two-route-fallbacks
 The runner records one case at a time and verifies each replay. `summary.json`
 reports opening movement, motor approaches, callout admission, elapsed time,
 and extraction or the terminal stop. Keep recordings and sampled feeds local.
+See the [paced fallback comparison](verification/2026-11-29-two-route-fallbacks.md).
 
 ## Verify a physics recording
 
