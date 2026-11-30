@@ -2,7 +2,9 @@
 
 The 32 paced offline cases ran serially from clean revision `3d64f43` on
 Windows with Python 3.12. Each pair used the same viable route, phase cutoff,
-and FLUX callout condition. Pair order alternated which policy ran first.
+and FLUX callout condition. The original run always put `guess-left` first
+when left was viable and `hold-one-window` first when right was viable. The
+wall-clock differences in this report may reflect run order as well as policy.
 Both policies used one broadcast, frozen physics during discussion and commit,
 120-tick action windows at 60 Hz, and a five-window limit. FLUX responded quickly
 from window 2 onward in the delayed cases. In the silent cases it returned

@@ -1,7 +1,9 @@
+from collections import Counter
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import call, patch
 
 from parallax_relay.protocol import ROLES
 from parallax_relay.realtime import physics, two_route
@@ -9,6 +11,7 @@ from parallax_relay.realtime.journal import replay
 from parallax_relay.realtime.session import Session
 from parallax_relay.realtime.settings import Settings
 from parallax_relay.realtime.wire import make_request
+from scripts.compare_two_route_fallbacks import CUTOFFS, _paired_cases
 
 
 class TwoRouteTests(unittest.TestCase):
@@ -71,11 +74,16 @@ class TwoRouteTests(unittest.TestCase):
                 trial = two_route.Trial(viable_route=route, first_callout_delay=600.0,
                                         missing_callout='hold-one-window', suppress_callout=True)
                 session = Session(out, 'two-route', settings, paced=False, trial=trial)
-                try:
-                    self.assertTrue(session.start())
-                    result = session.wait()
-                finally:
-                    session.close()
+                with patch.object(two_route, 'TrialAgent', wraps=two_route.TrialAgent) as make_agent:
+                    try:
+                        self.assertTrue(session.start())
+                        result = session.wait()
+                    finally:
+                        session.close()
+                self.assertEqual(make_agent.call_args_list, [
+                    call(role, first_callout_delay=600.0, missing_callout='hold-one-window',
+                         suppress_callout=True, paced=False) for role in ROLES
+                ])
                 self.assertEqual(result['window'], 5)
                 self.assertEqual(result['completed'], completed, result)
                 self.assertEqual(result['stop_reason'], 'checkpoint' if completed else 'window_limit')
@@ -91,7 +99,6 @@ class TwoRouteTests(unittest.TestCase):
 
 class TwoRoutePolicyTests(unittest.IsolatedAsyncioTestCase):
     async def test_hold_uses_only_current_published_flux_callouts(self):
-        trial = two_route.Trial(missing_callout='hold-one-window')
         world = two_route.initial_world('right')
         scenarios = (
             (1, None, 'WAIT', None),
@@ -101,7 +108,8 @@ class TwoRoutePolicyTests(unittest.IsolatedAsyncioTestCase):
             (2, None, 'RUN', -1),
         )
         for role in ('SPECTRA', 'PYRA'):
-            agent = two_route.TrialAgent(role, trial, paced=False)
+            agent = two_route.TrialAgent(role, first_callout_delay=0.0, missing_callout='hold-one-window',
+                                         suppress_callout=False, paced=False)
             for window, speaker, kind, direction in scenarios:
                 with self.subTest(role=role, window=window, speaker=speaker):
                     messages = [] if speaker is None else [dict(role=speaker, window=window, phase='broadcast',
@@ -110,3 +118,15 @@ class TwoRoutePolicyTests(unittest.IsolatedAsyncioTestCase):
                                            window, 'request', Settings.offline())
                     action = json.loads((await agent.respond(request)).text)['actions'][0]
                     self.assertEqual((action['kind'], action['direction']), (kind, direction))
+
+
+class TwoRouteScheduleTests(unittest.TestCase):
+    def test_both_policies_run_first_equally_often_for_each_route_and_cutoff(self):
+        pairs = list(_paired_cases())
+        self.assertEqual(len(pairs), 16)
+        self.assertEqual(len({pair[:3] for pair in pairs}), 16)
+        for route in two_route.ROUTES:
+            for cutoff in CUTOFFS:
+                with self.subTest(route=route, cutoff=cutoff):
+                    first = Counter(policies[0] for _, limit, side, policies in pairs if (limit, side) == (cutoff, route))
+                    self.assertEqual(first, dict.fromkeys(two_route.MISSING_CALLOUT_POLICIES, 2))

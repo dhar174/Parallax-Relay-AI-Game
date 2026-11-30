@@ -275,7 +275,13 @@ class Session:
         if self.profile:
             agents = make_live_agents(self.profile)
         elif self.trial:
-            agents = {role: two_route.TrialAgent(role, self.trial, self.paced) for role in ROLES}
+            agents = {
+                role: two_route.TrialAgent(
+                    role, first_callout_delay=self.trial.first_callout_delay,
+                    missing_callout=self.trial.missing_callout,
+                    suppress_callout=self.trial.suppress_callout, paced=self.paced)
+                for role in ROLES
+            }
         elif self.mode == 'test':
             from .fixture_transport import fixture_agents, historical_delays
             if self.latency == 'historical':

@@ -140,13 +140,21 @@ def _run_case(root: Path, trial: Trial, cutoff: float) -> tuple[dict, dict, list
     return _inspect(out, trial, settings, result)
 
 
+def _paired_cases():
+    for (delay_index, delay), (cutoff_index, cutoff), (route_index, route) in product(
+            enumerate(DELAYS), enumerate(CUTOFFS), enumerate(ROUTES)):
+        policies = MISSING_CALLOUT_POLICIES
+        if (delay_index + cutoff_index + route_index) % 2:
+            policies = policies[::-1]
+        yield delay, cutoff, route, policies
+
+
 def compare(root: Path) -> dict:
     root.mkdir(parents=True, exist_ok=False)
     rows = []
     opening = {}
     with (root / 'cases.jsonl').open('x', encoding='utf-8') as progress:
-        for index, (delay, cutoff, route) in enumerate(product(DELAYS, CUTOFFS, ROUTES)):
-            policies = MISSING_CALLOUT_POLICIES if index % 2 == 0 else reversed(MISSING_CALLOUT_POLICIES)
+        for delay, cutoff, route, policies in _paired_cases():
             plans = {}
             for policy in policies:
                 trial = Trial(viable_route=route, first_callout_delay=0.0 if delay is None else delay,
