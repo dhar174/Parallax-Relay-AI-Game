@@ -21,14 +21,21 @@ from .observations import observe
 from .physics import TILE, initial_world, step
 from .players import ReactiveAgent
 from .settings import make_live_agents
+from . import two_route
 from .wire import contract_identity
 
 
 class Session:
     def __init__(self, out: Path, mode, settings, *, profile=None, paced=True, latency='demo', run_id=None,
-                 outer_deadline=None):
-        if mode not in {'reactive', 'manual', 'baseline', 'test', 'live'}:
+                 outer_deadline=None, trial: two_route.Trial | None = None):
+        if mode not in {'reactive', 'manual', 'baseline', 'test', 'live', 'two-route'}:
             raise ValueError('Unknown source')
+        if (mode == 'two-route') != (trial is not None):
+            raise ValueError('Two-route configuration requires the offline two-route mode')
+        if trial and (settings.clock_mode != 'freeze' or settings.communication_rounds != 1
+                      or settings.window_ticks != 120 or settings.action_points != 8
+                      or settings.max_commands != 4 or settings.max_attempts != 1):
+            raise ValueError('The two-route fixture requires the fixed broadcast and action settings')
         if (mode == 'live') != (profile is not None):
             raise ValueError('Live execution requires the named live profile')
         if profile is not None and settings != profile.settings:
@@ -44,7 +51,8 @@ class Session:
         self.latency = latency
         self.paced = paced
         self.journal = Journal(out, run_id=run_id)
-        self.world = initial_world()
+        self.trial = trial
+        self.world = two_route.initial_world(trial.viable_route) if trial else initial_world()
         self._durable_view = self.world.snapshot() if mode != 'baseline' else None
         self._start_lock = Lock()
         self._done = Event()
@@ -60,9 +68,13 @@ class Session:
         self._sample_descriptions = {}
         self._latest_view = None
         self._feedback = {role: deque(maxlen=6) for role in ROLES}
+        initial_config = {'version': two_route.ROOM_VERSION, 'viable_route': trial.viable_route} if trial else None
         if mode != 'baseline':
-            self.journal.record_initial(self.world)
-        self.emit('match', mode=mode, room='Split Span' if mode == 'baseline' else 'Raised Span',
+            self.journal.record_initial(self.world, room=initial_config)
+        room_name, room_version = {'baseline': ('Split Span', 'split-span-turn-v1'),
+                                   'two-route': (two_route.ROOM_NAME, two_route.ROOM_VERSION)}.get(
+                                       mode, ('Raised Span', 'raised-span-physics-v1'))
+        self.emit('match', mode=mode, room=room_name,
                   window_ticks=1 if mode == 'baseline' else settings.window_ticks,
                   action_points=0 if mode == 'baseline' else settings.action_points,
                   max_windows=12 if mode == 'baseline' else settings.max_windows,
@@ -71,12 +83,14 @@ class Session:
         if mode != 'baseline':
             self.emit('state', world=self._durable_view)
         self.journal.private('configuration', version=1, settings=settings.model_dump(), latency=latency,
-                             room_version='split-span-turn-v1' if mode == 'baseline' else 'raised-span-physics-v1',
+                             room_version=room_version,
                              contract=None if mode == 'baseline' else contract_identity(),
                              source=collect_source(Path(__file__).resolve().parents[2]),
                              environment=collect_environment(),
                              players={r: self._source(r) for r in ROLES},
-                             rates={r: v.model_dump() for r, v in profile.rates.items()} if profile else {})
+                             rates={r: v.model_dump() for r, v in profile.rates.items()} if profile else {},
+                             **({'two_route': {**initial_config, 'first_callout_delay': trial.first_callout_delay}}
+                                if trial else {}))
 
     def _source(self, role):
         if self.profile:
@@ -90,7 +104,7 @@ class Session:
             provider, model = FIXTURE_ROSTER[role]
             return {'source': 'offline_test_transport', 'provider': provider, 'model': model}
         return {'source': {'baseline': 'scripted_fixture', 'manual': 'manual',
-                           'reactive': 'reactive_local'}[self.mode]}
+                           'reactive': 'reactive_local', 'two-route': 'reactive_local'}[self.mode]}
 
     def emit(self, kind, **data):
         if self._started_at is not None:
@@ -117,6 +131,9 @@ class Session:
 
     def store_feed(self, role, window, png):
         self.journal.store_feed(role, window, png)
+        if self.trial:
+            self._sample_descriptions[role, window] = two_route.sensor_description(self.world, role)
+            return
         view = self._latest_view if self.mode == 'baseline' else self.world.snapshot()
         room = get_room('split_span')
         if role == 'PYRA':
@@ -138,7 +155,7 @@ class Session:
         self._sample_descriptions[role, window] = description
 
     def _has_illustration(self, role):
-        return self.mode != 'baseline' and role in ('PYRA', 'FLUX')
+        return self.mode not in ('baseline', 'two-route') and role in ('PYRA', 'FLUX')
 
     def feed_description(self, role, window):
         description = self._sample_descriptions.get((role, window))
@@ -255,6 +272,8 @@ class Session:
         delays = (0.15, 0.85, 0.45) if self.paced else (0., 0., 0.)
         if self.profile:
             agents = make_live_agents(self.profile)
+        elif self.trial:
+            agents = {role: two_route.TrialAgent(role, self.trial.first_callout_delay, self.paced) for role in ROLES}
         elif self.mode == 'test':
             from .fixture_transport import fixture_agents, historical_delays
             if self.latency == 'historical':
@@ -274,8 +293,7 @@ class Session:
                     raise CoordinationStop('time_limit')
                 self.window = window
                 sample_tick = self.world.tick
-                observations = {r: observe(self.world, r, window, self.settings,
-                                           consequences=self._feedback[r]) for r in ROLES}
+                observations = self._sample(window)
                 for role, sample in observations.items():
                     self.store_feed(role, window, sample.image_png)
                     self.journal.private('role_observation', role=role, sample_window=window, hud=sample.hud,
@@ -313,6 +331,12 @@ class Session:
                 if not task.cancelled():
                     task.exception()
             self.journal.private('cleanup', attempts_drained=drained, clients_outstanding=len(pending))
+
+    def _sample(self, window):
+        if self.trial:
+            return {role: two_route.observe(self.world, role, window) for role in ROLES}
+        return {role: observe(self.world, role, window, self.settings, consequences=self._feedback[role])
+                for role in ROLES}
 
     async def _coordinate(self, coordinator, observations, window, deadline):
         if self.settings.clock_mode == 'freeze':

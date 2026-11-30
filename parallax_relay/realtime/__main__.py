@@ -63,15 +63,15 @@ def _parent_control(session, cleanup_seconds):
     session.close()
 
 
-def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *, outer_deadline=None):
+def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *, outer_deadline=None, trial=None):
     from .session import Session
     session = Session(out, mode, settings, profile=profile, latency=latency,
-                      run_id=run_id, outer_deadline=outer_deadline)
+                      run_id=run_id, outer_deadline=outer_deadline, trial=trial)
     print(f'Recording: {out.resolve()}', flush=True)
     if spectate and mode != 'live':
         def new_session():
             destination = out.with_name(f'{out.name}-restart-{uuid4().hex[:8]}')
-            replacement = Session(destination, mode, settings, latency=latency)
+            replacement = Session(destination, mode, settings, latency=latency, trial=trial)
             print(f'Recording: {destination.resolve()}', flush=True)
             return replacement
 
@@ -122,7 +122,7 @@ def _live_child():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--offline', choices=('reactive', 'manual', 'baseline', 'test'))
+    mode.add_argument('--offline', choices=('reactive', 'manual', 'baseline', 'test', 'two-route'))
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--live', action='store_true')
     mode.add_argument('--verify-record', type=Path, metavar='DIRECTORY')
@@ -137,13 +137,20 @@ def main(argv=None):
     parser.add_argument('--communication-rounds', type=int, choices=(1, 2))
     parser.add_argument('--latency', choices=('demo', 'historical'), default='demo',
                         help='Replay the nine measured call delays in the offline HTTP fixture.')
+    parser.add_argument('--viable-route', choices=('left', 'right'), help='Closed circuit in the offline two-route room.')
+    parser.add_argument('--first-callout-delay', type=float, metavar='SECONDS',
+                        help='Delay the first FLUX broadcast in the offline two-route room.')
     args = parser.parse_args(argv)
     overrides = {k: getattr(args, k) for k in ('clock_mode', 'window_ticks', 'max_windows',
                 'action_points', 'phase_timeout_seconds', 'communication_rounds') if getattr(args, k) is not None}
     if bool(args.profile) != bool(args.check or args.live):
         parser.error('--check and --live require a named profile')
-    if overrides and args.offline not in ('reactive', 'manual', 'test'):
+    if overrides and args.offline not in ('reactive', 'manual', 'test', 'two-route'):
         parser.error('Physics tuning flags require an offline physics run')
+    if args.offline != 'two-route' and (args.viable_route is not None or args.first_callout_delay is not None):
+        parser.error('Circuit and callout controls require --offline two-route')
+    if args.offline == 'two-route' and overrides.keys() - {'phase_timeout_seconds'}:
+        parser.error('The two-route playtest only varies the phase timeout')
     if (args.check or args.verify_record) and (args.spectate or args.out):
         parser.error('Verification takes no run or spectator options')
     if args.offline == 'manual' and not args.spectate:
@@ -178,11 +185,20 @@ def main(argv=None):
                     saved = None
                 print(json.dumps({'supervision': receipt, 'receipt_file': saved}, ensure_ascii=True), flush=True)
             return outcome.exit_code
-        defaults = Settings.offline(args.offline).model_dump()
+        trial = None
+        if args.offline == 'two-route':
+            from .two_route import Trial
+
+            trial = Trial(**{key: getattr(args, key) for key in ('viable_route', 'first_callout_delay')
+                             if getattr(args, key) is not None})
+            defaults = Settings.offline('reactive').model_dump()
+            defaults['max_windows'] = 5
+        else:
+            defaults = Settings.offline(args.offline).model_dump()
         defaults.update(overrides)
         # Offline trials may use additional windows but remain limited at every phase.
         defaults['max_calls'] = defaults['max_windows'] * (defaults['communication_rounds'] + 1) * len(ROLES)
-        return _run(out, args.offline, Settings.model_validate(defaults), None, args.spectate, args.latency)
+        return _run(out, args.offline, Settings.model_validate(defaults), None, args.spectate, args.latency, trial=trial)
     except KeyboardInterrupt:
         return 130
     except (ConfigError, ValueError, ValidationError, OSError, RuntimeError, KeyError) as exc:

@@ -173,6 +173,28 @@ and contacts during discussion. Each role still uses one sample per window and
 all plans start on a shared tick. Use `--window-ticks`, `--windows`, and
 `--action-points` to vary the physics limits.
 
+## Try the two-route development room
+
+Two bridges lead from a starting island to raised exits. Only FLUX's circuit
+image shows which bridge can be powered. PYRA must vent that motor, FLUX powers
+it, and SPECTRA recovers its shard before the team can extract. The local
+controllers follow an admitted FLUX callout. SPECTRA and PYRA try left if they
+have no callout, then can reroute on a later broadcast.
+
+```bash
+python -m parallax_relay.realtime --offline two-route --spectate --viable-route right --first-callout-delay 15 --phase-timeout 20
+```
+
+Select **Start match** in the viewer. The first broadcast takes up to the
+cutoff. The transcript, bridge status, and role views show the difference
+between a published callout and a timed-out one. To repeat with a 10-second
+cutoff, change `--phase-timeout` to `10`. The circuit can be `left` or `right`.
+Only FLUX's first broadcast gets the injected delay. Later broadcasts use the
+normal local response time. Omit `--spectate` for an unpaced physics run with
+the same wall-clock response deadlines. The room uses one broadcast, sealed
+commitment, a frozen discussion clock, and at most five 120-tick action windows.
+See the [offline timing results](verification/2026-11-29-two-route-callout.md).
+
 ## Verify a physics recording
 
 Use the output directory printed by the launcher in place of `PATH`. Individual

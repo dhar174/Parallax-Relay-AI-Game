@@ -197,13 +197,15 @@ class Journal:
             except FileNotFoundError:
                 return None
 
-    def record_initial(self, world: Any) -> None:
+    def record_initial(self, world: Any, *, room: dict[str, str] | None = None) -> None:
         with self._lock:
             if self._started or world.tick != 0:
                 raise ValueError('initial world must be recorded once at tick zero')
-            self._append('simulation.jsonl', {'version': VERSION, 'run_id': self.run_id,
-                                              'type': 'initial', 'tick': 0,
-                                              'state_hash': _digest(_state(world))})
+            record = {'version': VERSION, 'run_id': self.run_id, 'type': 'initial', 'tick': 0,
+                      'state_hash': _digest(_state(world))}
+            if room is not None:
+                record['room'] = room
+            self._append('simulation.jsonl', record)
             self._started = True
 
     def record_tick(self, world: Any, programs: dict[str, Any], offset: int) -> None:
@@ -275,7 +277,16 @@ def replay(out: Path) -> dict[str, Any]:
                 raise ValueError('result identity mismatch')
     if not records or records[0].get('type') != 'initial' or records[0].get('tick') != 0:
         raise ValueError('missing initial simulation state')
-    world = initial_world()
+    if 'room' in records[0]:
+        from .two_route import ROOM_VERSION, initial_world as initial_two_route_world
+
+        room = records[0]['room']
+        if (version != VERSION or type(room) is not dict or room.keys() != {'version', 'viable_route'}
+                or room['version'] != ROOM_VERSION or type(room['viable_route']) is not str):
+            raise ValueError('unsupported recorded room')
+        world = initial_two_route_world(room['viable_route'])
+    else:
+        world = initial_world()
     if _digest(_state(world)) != records[0].get('state_hash'):
         raise ValueError('initial state mismatch')
     programs = None

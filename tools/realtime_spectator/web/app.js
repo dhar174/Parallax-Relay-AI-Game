@@ -6,6 +6,7 @@ const byId = id => document.getElementById(id);
 const modeLabels = {
   reactive: 'Reactive offline controller', manual: 'Manual offline control', test: 'Offline HTTP adapter test',
   live: 'Live model run', baseline: 'Turn-based baseline · scripted offline',
+  'two-route': 'Two-route offline playtest',
 };
 const roleNames = {SPECTRA: 'Optical', PYRA: 'Thermal', FLUX: 'Circuit'};
 const phaseNames = {broadcast: 'Broadcast', negotiate: 'Negotiate', commit: 'Commit'};
@@ -82,16 +83,19 @@ const illustratedFeeds = {FLUX: 'Circuit Relief', PYRA: 'Thermal Bloom'};
 function configure(data) {
   if (typeof data.mode === 'string') mode = data.mode;
   scene.baseline = mode === 'baseline';
+  const twoRoute = mode === 'two-route';
   const picker = byId('sensor-select');
   for (const option of picker.options) {
     const role = option.value;
     if (!ROLES.includes(role)) continue;
-    const name = !scene.baseline && illustratedFeeds[role] || roleNames[role] + ' feed';
+    const name = !scene.baseline && !twoRoute && illustratedFeeds[role] || roleNames[role] + ' feed';
     option.textContent = role + ' · ' + name;
   }
-  setText('terrain-description', scene.baseline ? 'A flat lane from columns 0 to 12. Powering the bridge connects columns 5–7.' :
+  setText('terrain-description', twoRoute ? 'Two bridges lead from the starting island to raised banks. FLUX can read which circuit is closed.' :
+    scene.baseline ? 'A flat lane from columns 0 to 12. Powering the bridge connects columns 5–7.' :
     'A gap separates the banks at columns 5–7. Powering the bridge extends its deck at height zero. The far bank starts at column 7.5, half a tile higher.');
-  setText('goal-description', scene.baseline ? 'Unlock the exit and bring all three robots to extraction.' :
+  setText('goal-description', twoRoute ? 'Follow the callout, cool and power that bridge, then collect its shard and reach its exit with all three robots.' :
+    scene.baseline ? 'Unlock the exit and bring all three robots to extraction.' :
     'Power the bridge, recover the shard, then bring all three robots to the raised exit at column 12, grounded.');
   const room = typeof data.room === 'string' ? data.room : data.room?.name;
   if (room) {
@@ -169,7 +173,7 @@ function resizeSensorImage(enlarged) {
 
 async function showFeed() {
   const role = byId('sensor-select').value;
-  const illustration = !scene.baseline && illustratedFeeds[role];
+  const illustration = !scene.baseline && mode !== 'two-route' && illustratedFeeds[role];
   const spectator = role === 'SPECTATOR';
   byId('stage-viewport').hidden = byId('stage-controls').hidden = !spectator;
   byId('room-guide').hidden = !spectator;
@@ -339,7 +343,12 @@ function updateWorld(world) {
   if (!world) return;
   scene.setWorld(world);
   if (Number.isSafeInteger(world.tick)) setText('tick', world.tick);
-  if (typeof world.bridge_powered === 'boolean') setText('bridge', world.bridge_powered ? 'Powered' : 'Retracted');
+  if (world.two_route) {
+    const route = world.two_route.powered_route;
+    setText('bridge', route === 'left' ? 'Left powered' : route === 'right' ? 'Right powered' : 'Both retracted');
+  } else if (typeof world.bridge_powered === 'boolean') {
+    setText('bridge', world.bridge_powered ? 'Powered' : 'Retracted');
+  }
   if (typeof world.exit_unlocked === 'boolean') setText('exit-state', world.exit_unlocked ? 'Unlocked' : 'Locked');
 }
 

@@ -1,0 +1,63 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from parallax_relay.protocol import ROLES
+from parallax_relay.realtime import physics, two_route
+from parallax_relay.realtime.journal import replay
+from parallax_relay.realtime.session import Session
+from parallax_relay.realtime.settings import Settings
+
+
+class TwoRouteTests(unittest.TestCase):
+    def test_circuit_selection_changes_only_fluxs_initial_image(self):
+        left, right = (two_route.initial_world(route) for route in ('left', 'right'))
+        self.assertEqual(left.snapshot(), right.snapshot())
+        for role in ROLES:
+            with self.subTest(role=role):
+                left_feed = two_route.observe(left, role, 1)
+                right_feed = two_route.observe(right, role, 1)
+                self.assertEqual(left_feed.hud, right_feed.hud)
+                self.assertEqual('shards' in left_feed.hud, role == 'SPECTRA')
+                self.assertEqual(left_feed.image_png == right_feed.image_png, role != 'FLUX')
+
+    def test_only_the_viable_motor_can_power_a_bridge_after_venting(self):
+        world = two_route.initial_world('right')
+        into_motor = {'PYRA': [two_route._command('VENT')],
+                      'FLUX': [two_route._command('REROUTE')], 'SPECTRA': []}
+        for name in ('left', 'right'):
+            with self.subTest(route=name):
+                route = two_route.ROUTES[name]
+                for role in ('PYRA', 'FLUX'):
+                    world.robots[role].x = route.motor
+                consequences = physics.step(world, into_motor, 0)
+                expected = 'rerouted' if name == 'right' else 'blocked'
+                self.assertEqual([row['kind'] for row in consequences], ['vented', expected])
+                self.assertEqual(route.deck in world.surfaces(), name == 'right')
+        self.assertEqual(world.powered_route, 'right')
+
+    def test_published_callout_guides_the_first_program_and_replay_extracts(self):
+        settings = Settings.offline().model_copy(update={'max_windows': 5})
+        with TemporaryDirectory() as directory:
+            out = Path(directory) / 'recording'
+            trial = two_route.Trial(viable_route='right', first_callout_delay=0.0)
+            session = Session(out, 'two-route', settings, paced=False, trial=trial)
+            self.assertTrue(session.start())
+            try:
+                result = session.wait()
+            finally:
+                session.close()
+            self.assertTrue(result['completed'], result)
+            self.assertEqual(result['window'], 4)
+            rows = [json.loads(line) for line in (out / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+            callout = next(row for row in rows if row['kind'] == 'dialogue' and row['role'] == 'FLUX')
+            release = next(row for row in rows if row['kind'] == 'window_started')
+            self.assertLess(callout['seq'], release['seq'])
+            self.assertIn('Take the right route', callout['text'])
+            self.assertEqual(set(release['starts'].values()), {1})
+            self.assertTrue(all(plan[0]['direction'] == 1 for plan in release['plans'].values()))
+            verified = replay(out)
+            self.assertEqual(verified['identity_status'], 'bound')
+            self.assertEqual(verified['ticks'], result['tick'])
+            self.assertTrue(verified['state']['completed'])
