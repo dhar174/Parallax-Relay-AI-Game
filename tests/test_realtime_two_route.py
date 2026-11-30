@@ -8,6 +8,7 @@ from parallax_relay.realtime import physics, two_route
 from parallax_relay.realtime.journal import replay
 from parallax_relay.realtime.session import Session
 from parallax_relay.realtime.settings import Settings
+from parallax_relay.realtime.wire import make_request
 
 
 class TwoRouteTests(unittest.TestCase):
@@ -61,3 +62,51 @@ class TwoRouteTests(unittest.TestCase):
             self.assertEqual(verified['identity_status'], 'bound')
             self.assertEqual(verified['ticks'], result['tick'])
             self.assertTrue(verified['state']['completed'])
+
+    def test_suppressed_callout_preserves_flux_actions_and_has_a_bounded_stop(self):
+        settings = Settings.offline().model_copy(update={'max_windows': 5})
+        for route, completed in (('left', True), ('right', False)):
+            with self.subTest(route=route), TemporaryDirectory() as directory:
+                out = Path(directory) / 'recording'
+                trial = two_route.Trial(viable_route=route, first_callout_delay=600.0,
+                                        missing_callout='hold-one-window', suppress_callout=True)
+                session = Session(out, 'two-route', settings, paced=False, trial=trial)
+                try:
+                    self.assertTrue(session.start())
+                    result = session.wait()
+                finally:
+                    session.close()
+                self.assertEqual(result['window'], 5)
+                self.assertEqual(result['completed'], completed, result)
+                self.assertEqual(result['stop_reason'], 'checkpoint' if completed else 'window_limit')
+                rows = [json.loads(line) for line in (out / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+                self.assertFalse(any(row['kind'] == 'dialogue' and row['role'] == 'FLUX' for row in rows))
+                first, second, *_ = [row['plans'] for row in rows if row['kind'] == 'window_started']
+                for role in ('SPECTRA', 'PYRA'):
+                    self.assertEqual(first[role][0]['kind'], 'WAIT')
+                    self.assertEqual(second[role][0]['direction'], -1)
+                self.assertEqual(first['FLUX'][0]['direction'], two_route.ROUTES[route].direction)
+                self.assertEqual(replay(out)['ticks'], result['tick'])
+
+
+class TwoRoutePolicyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hold_uses_only_current_published_flux_callouts(self):
+        trial = two_route.Trial(missing_callout='hold-one-window')
+        world = two_route.initial_world('right')
+        scenarios = (
+            (1, None, 'WAIT', None),
+            (1, 'PYRA', 'WAIT', None),
+            (1, 'FLUX', 'RUN', 1),
+            (2, 'FLUX', 'RUN', 1),
+            (2, None, 'RUN', -1),
+        )
+        for role in ('SPECTRA', 'PYRA'):
+            agent = two_route.TrialAgent(role, trial, paced=False)
+            for window, speaker, kind, direction in scenarios:
+                with self.subTest(role=role, window=window, speaker=speaker):
+                    messages = [] if speaker is None else [dict(role=speaker, window=window, phase='broadcast',
+                                                                text=two_route._CALLOUTS['right'])]
+                    request = make_request(two_route.observe(world, role, window), 'commit', messages, [], '',
+                                           window, 'request', Settings.offline())
+                    action = json.loads((await agent.respond(request)).text)['actions'][0]
+                    self.assertEqual((action['kind'], action['direction']), (kind, direction))

@@ -89,7 +89,9 @@ class Session:
                              environment=collect_environment(),
                              players={r: self._source(r) for r in ROLES},
                              rates={r: v.model_dump() for r, v in profile.rates.items()} if profile else {},
-                             **({'two_route': {**initial_config, 'first_callout_delay': trial.first_callout_delay}}
+                             **({'two_route': {**initial_config, 'first_callout_delay': trial.first_callout_delay,
+                                               'missing_callout': trial.missing_callout,
+                                               'suppress_callout': trial.suppress_callout}}
                                 if trial else {}))
 
     def _source(self, role):
@@ -273,7 +275,7 @@ class Session:
         if self.profile:
             agents = make_live_agents(self.profile)
         elif self.trial:
-            agents = {role: two_route.TrialAgent(role, self.trial.first_callout_delay, self.paced) for role in ROLES}
+            agents = {role: two_route.TrialAgent(role, self.trial, self.paced) for role in ROLES}
         elif self.mode == 'test':
             from .fixture_transport import fixture_agents, historical_delays
             if self.latency == 'historical':
