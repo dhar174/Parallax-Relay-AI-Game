@@ -226,7 +226,8 @@ python -m parallax_relay.realtime --offline two-route --spectate --viable-route 
 
 Select **Start match** to run at normal pace. Add `--stop-flux-at-fork` to keep
 FLUX between the motors while it stays silent. This exercises the ambiguous
-position case through the same room and action clock.
+position case through the same room and action clock. See the
+[paced visual recovery comparison](verification/2026-11-30-two-route-follow-flux.md).
 
 ## Verify a physics recording
 
