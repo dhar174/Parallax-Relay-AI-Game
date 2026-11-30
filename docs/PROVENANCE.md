@@ -28,8 +28,9 @@ initial circuit selection in the private simulation's initial row. Replay uses
 this selection to reconstruct the starting world. Raised Span recordings use
 the original starting world when the room field is absent.
 The private two-route configuration records the opening `missing_callout`
-policy and the `suppress_callout` setting. These fields describe the local
-controller experiment. The physics verifier still reads the recorded actions.
+policy and the `suppress_callout`, `follow_flux`, and `stop_flux_at_fork`
+settings. These fields describe the local controller experiment. The physics
+verifier still reads the recorded actions.
 
 Run `python -m parallax_relay.realtime --verify-record PATH` with the physics run
 directory. The verifier replays consecutive ticks from the initial world and

@@ -62,6 +62,8 @@ class Trial:
     first_callout_delay: float = 0.45
     missing_callout: str = 'guess-left'
     suppress_callout: bool = False
+    follow_flux: bool = False
+    stop_flux_at_fork: bool = False
 
     def __post_init__(self):
         if self.viable_route not in ROUTES:
@@ -143,6 +145,11 @@ def initial_world(viable_route: str) -> TwoRouteWorld:
 
 _CIRCUIT_MARKS = {'left': (150, 78), 'right': (700, 78)}
 _LIVE_TRACE = '#1b9d7e'
+_IMAGE_SIZE = (850, 295)
+_MARKER_STEM = (54, 78, 85)
+_MARKER_ROWS = dict(zip(ROLES, (191, 207, 223)))
+# The scan crosses FLUX's stem above its label and below the other two markers.
+_FLUX_SCAN_ROW = _MARKER_ROWS['FLUX'] - 5
 _LEGENDS = {
     'FLUX': 'The green CLOSED circuit can power its bridge. The other circuit is open.',
     'PYRA': 'The numbered thermal readings show the heat of each motor.',
@@ -155,12 +162,14 @@ _OBJECTIVES = {
 }
 
 
-def _player_image(world: TwoRouteWorld, role: str, window: int) -> bytes:
-    image = Image.new('RGB', (850, 295), '#edf1ea')
-    draw = ImageDraw.Draw(image)
+def _schematic_x(position: int) -> int:
+    return 42 + (position - p.LEFT_EDGE) * 766 // (p.RIGHT_EDGE - p.LEFT_EDGE)
 
-    def x(position):
-        return 42 + (position - p.LEFT_EDGE) * 766 // (p.RIGHT_EDGE - p.LEFT_EDGE)
+
+def _player_image(world: TwoRouteWorld, role: str, window: int) -> bytes:
+    image = Image.new('RGB', _IMAGE_SIZE, '#edf1ea')
+    draw = ImageDraw.Draw(image)
+    x = _schematic_x
 
     draw.text((25, 18), f'{role}   |   Window {window}', fill='#203236', font_size=20)
     draw.text((25, 249), _LEGENDS[role], fill='#203236', font_size=16)
@@ -187,11 +196,11 @@ def _player_image(world: TwoRouteWorld, role: str, window: int) -> bytes:
         elif not (world.shard_collected and world.powered_route == name):
             shard_x = x(route.shard)
             draw.polygon(((shard_x, 170), (shard_x - 8, 182), (shard_x, 194), (shard_x + 8, 182)), fill='#9d590f')
-    for index, name in enumerate(ROLES):
+    for name in ROLES:
         robot = world.robots[name]
         robot_x = x(robot.x)
-        row = 191 + 16 * index
-        draw.line((robot_x, 175 - robot.y * 45 // p.TILE, robot_x, row), fill='#364e55')
+        row = _MARKER_ROWS[name]
+        draw.line((robot_x, 175 - robot.y * 45 // p.TILE, robot_x, row), fill=_MARKER_STEM)
         draw.text((robot_x, row), name[0], fill='#203236', anchor='mm', font_size=15)
     with BytesIO() as stream:
         image.save(stream, format='PNG')
@@ -233,6 +242,24 @@ def _read_circuit(png: bytes) -> str:
     return closed[0]
 
 
+def _visible_flux_route(observation: Observation, routes: dict) -> str | None:
+    """Find a single FLUX marker clearly inside a motor's staging area."""
+    try:
+        with Image.open(BytesIO(observation.image_png)) as image:
+            if image.format != 'PNG' or image.mode != 'RGB' or image.size != _IMAGE_SIZE:
+                return None
+            pixels = image.load()
+            marks = [x for x in range(image.width) if pixels[x, _FLUX_SCAN_ROW] == _MARKER_STEM]
+    except OSError:
+        return None
+    if len(marks) != 1:
+        return None
+    marker = marks[0]
+    return next((name for name, route in routes.items()
+                 if _schematic_x(route['motor'] - MOTOR_REACH) < marker
+                 < _schematic_x(route['motor'] + MOTOR_REACH)), None)
+
+
 _CALLOUTS = {name: f'The {name} circuit is closed. Take the {name} route.' for name in ROUTES}
 
 
@@ -241,7 +268,7 @@ def _run_to(x: int, target: int) -> dict:
     return _command('RUN', direction=1 if distance > 0 else -1, ticks=abs(distance) // p.DRIVE)
 
 
-def _plan(request, circuit: str | None, missing_callout: str) -> list[dict]:
+def _plan(request, circuit: str | None, missing_callout: str, follow_flux: bool) -> list[dict]:
     hud = request.observation.hud
     x = hud['self']['x']
     powered = hud['powered_route']
@@ -264,9 +291,14 @@ def _plan(request, circuit: str | None, missing_callout: str) -> list[dict]:
 
     announced = next((name for message in request.messages for name, callout in _CALLOUTS.items()
                       if message.role == 'FLUX' and message.text == callout), None)
-    if request.window == 1 and missing_callout == 'hold-one-window' and not (circuit or announced):
+    selected = circuit or announced
+    if selected is None and follow_flux and request.window >= 2:
+        selected = _visible_flux_route(request.observation, hud['routes'])
+        if selected is None:
+            return []
+    if selected is None and request.window == 1 and missing_callout == 'hold-one-window':
         return []
-    route = hud['routes'][circuit or announced or DEFAULT_ROUTE]
+    route = hud['routes'][selected or DEFAULT_ROUTE]
     target = route['motor'] + START_OFFSETS[request.role]
     if x != target:
         return [_run_to(x, target)]
@@ -276,15 +308,18 @@ def _plan(request, circuit: str | None, missing_callout: str) -> list[dict]:
 
 
 class TrialAgent:
-    """The circuit choice reaches other fixtures only through admitted chat."""
+    """Choose from role-local inputs and admitted chat."""
 
     def __init__(self, role: str, *, first_callout_delay: float, missing_callout: str,
-                 suppress_callout: bool, paced: bool):
+                 suppress_callout: bool, paced: bool, follow_flux: bool = False,
+                 stop_flux_at_fork: bool = False):
         self.role = role
         self.first_callout_delay = first_callout_delay
         self.missing_callout = missing_callout
         self.suppress_callout = suppress_callout
         self.paced = paced
+        self.follow_flux = follow_flux
+        self.stop_flux_at_fork = stop_flux_at_fork
 
     async def respond(self, request) -> ModelReply:
         if request.role != self.role:
@@ -298,7 +333,8 @@ class TrialAgent:
         circuit = _read_circuit(request.observation.image_png) if self.role == 'FLUX' else None
         body = {'request_id': request.request_id, 'window': request.window}
         if request.phase == 'commit':
-            actions = _plan(request, circuit, self.missing_callout)
+            actions = [] if self.role == 'FLUX' and self.stop_flux_at_fork else _plan(
+                request, circuit, self.missing_callout, self.follow_flux)
             body.update(actions=actions or [_command('WAIT', ticks=1)], notes='')
         elif circuit and not self.suppress_callout and not request.observation.hud['powered_route']:
             body['message'] = _CALLOUTS[circuit]

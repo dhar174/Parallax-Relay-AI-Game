@@ -146,6 +146,10 @@ def main(argv=None):
                         help='Opening fallback when FLUX is silent in the offline two-route room.')
     parser.add_argument('--suppress-callout', action='store_true', default=None,
                         help='Mute all FLUX broadcasts and skip the injected delay in the offline two-route room.')
+    parser.add_argument('--follow-flux', action='store_true', default=None,
+                        help='Follow the visible FLUX marker from window 2 when there is no callout.')
+    parser.add_argument('--stop-flux-at-fork', action='store_true', default=None,
+                        help='Keep FLUX at its starting spot between the motors in the offline two-route room.')
     args = parser.parse_args(argv)
     overrides = {k: getattr(args, k) for k in ('clock_mode', 'window_ticks', 'max_windows',
                 'action_points', 'phase_timeout_seconds', 'communication_rounds') if getattr(args, k) is not None}
@@ -154,7 +158,8 @@ def main(argv=None):
     if overrides and args.offline not in ('reactive', 'manual', 'test', 'two-route'):
         parser.error('Physics tuning flags require an offline physics run')
     trial_options = {key: getattr(args, key) for key in ('viable_route', 'first_callout_delay',
-                     'missing_callout', 'suppress_callout') if getattr(args, key) is not None}
+                     'missing_callout', 'suppress_callout', 'follow_flux', 'stop_flux_at_fork')
+                     if getattr(args, key) is not None}
     if args.offline != 'two-route' and trial_options:
         parser.error('Circuit and callout controls require --offline two-route')
     if args.offline == 'two-route' and overrides.keys() - {'phase_timeout_seconds'}:

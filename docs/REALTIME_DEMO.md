@@ -214,6 +214,21 @@ reports opening movement, motor approaches, callout admission, elapsed time,
 and extraction or the terminal stop. Keep recordings and sampled feeds local.
 See the [paced fallback comparison](verification/2026-11-30-two-route-fallbacks.md).
 
+Add `--follow-flux` to try visual recovery. The opening still uses `guess-left`
+unless you select `hold-one-window`. From window 2 until the bridge is powered,
+the teammates give an admitted FLUX callout priority. During silence they follow
+FLUX only when its `F` marker in their own sampled view is clearly inside one
+motor's staging area. They wait when there is no clear motor cue.
+
+```bash
+python -m parallax_relay.realtime --offline two-route --spectate --viable-route right --suppress-callout --follow-flux --phase-timeout 10
+```
+
+Select **Start match** to run at normal pace. Add `--stop-flux-at-fork` to keep
+FLUX between the motors while it stays silent. This exercises the ambiguous
+position case through the same room and action clock. See the
+[paced visual recovery comparison](verification/2026-11-30-two-route-follow-flux.md).
+
 ## Verify a physics recording
 
 Use the output directory printed by the launcher in place of `PATH`. Individual
