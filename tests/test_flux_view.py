@@ -73,6 +73,7 @@ class CircuitReliefTests(unittest.TestCase):
 
         world.heat -= physics.VENT_COOLING
         world.shard_collected = True
+        self.assertEqual(observe(world, 'FLUX', 1, settings), before)
         world.robots['PYRA'].x += physics.TILE // 4
         world.robots['PYRA'].y += physics.BANK_HEIGHT
         world.robots['SPECTRA'].y += physics.BANK_HEIGHT
@@ -80,7 +81,8 @@ class CircuitReliefTests(unittest.TestCase):
 
         self.assertNotEqual(observe(world, 'PYRA', 1, settings).image_png, pyra_before.image_png)
         self.assertNotEqual(observe(world, 'SPECTRA', 1, settings).image_png, spectra_before.image_png)
-        self.assertEqual((after.image_png, after.hud), (before.image_png, before.hud))
+        self.assertNotEqual(after.image_png, before.image_png)
+        self.assertEqual(after.hud, before.hud)
         self.assertEqual(sample_flux_circuit(world), sample)
         self.assertEqual(render_circuit_relief(sample_flux_circuit(world)), image)
 

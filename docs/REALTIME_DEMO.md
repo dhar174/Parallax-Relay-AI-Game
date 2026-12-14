@@ -36,13 +36,12 @@ or after a match starts the bubbles with the latest available conversation.
 
 **Public dialogue** and **Room events** show the discussion and physical
 consequences. Use **Choose view → Player inputs** for each role's 850 × 295 PNG
-from the start of the current decision window. **SPECTRA · Optical feed** marks
-the shard. **PYRA · Thermal Bloom** shows motor heat as a halo and a numbered
-meter. **FLUX · Circuit Relief** shows the power route and energy cell against
-blurred scenery. The S, P, and F contact marks show each robot's column, and
-both illustrations show the exit lamp at the sampled window. Teammates' heights
-are schematic. On a narrow screen, select **Enlarge image** and scroll sideways
-to inspect the illustrations at their original size.
+from the start of the current decision window. All three feeds show the
+platform heights and robot positions from that tick using the main scene's
+artwork. **SPECTRA · Optical** marks the shard. **PYRA · Thermal Bloom**
+shows motor heat as a halo and numbered reading. **FLUX · Circuit Relief**
+shows circuit traces and available energy cells. On a narrow screen, select
+**Enlarge image** and scroll sideways to inspect the original image.
 
 Live requests pair the PNG with the role's text HUD and discussion context.
 The run's `feeds/` folder saves the exact sampled PNGs, and `private.jsonl`
@@ -246,7 +245,7 @@ The launcher starts the match immediately and prints its loopback viewer URL.
 The viewer cannot start or restart paid matches. Keep the recording private.
 
 SPECTRA and PYRA use independent GPT-6 Luna contexts. FLUX uses Gemini 4 Hydrogen
-with low thinking. Each sees its own schematic PNG and physics HUD. Only FLUX's
+with low thinking. Each sees its own illustrated PNG and physics HUD. Only FLUX's
 image identifies the closed circuit. The models choose their own messages and
 actions. Injected delays, silence, guesses, holding and visual fallback controls
 are confined to the local controller experiment.

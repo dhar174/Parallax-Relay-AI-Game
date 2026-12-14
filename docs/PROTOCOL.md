@@ -4,9 +4,10 @@
 
 The fixed-step room uses a separate request contract. Each role receives its
 sampled PNG and physics HUD from the same window-opening tick. In
-`realtime-player-v3`, the `realtime-hud-v2` observation names its `sensor_format`
-and explains its symbols in `schematic`. SPECTRA receives `optical-schematic-v1`,
-PYRA receives `thermal-bloom-v1`, and FLUX receives `circuit-relief-v1`. Use the
+`realtime-player-v4`, the `realtime-hud-v2` observation names its `sensor_format`
+and explains its symbols in `schematic`. SPECTRA receives `illustrated-optical-v1`,
+PYRA receives `illustrated-thermal-v1`, and FLUX receives `illustrated-circuit-v1`.
+New turn-based observations use the same sensor formats. Use the
 PNG for landmarks and sensor readings, and the HUD for exact own elevation,
 motion, and ground support. Every phase in a window uses the same PNG and HUD.
 Later phases receive released public dialogue and the role's own context. The
@@ -16,7 +17,7 @@ spectator readiness are outside the shared player context. Speech intentionally
 published by a role becomes public.
 
 The offline two-route development room uses the same reply shapes and barriers
-with a `two-route-hud-v1` sample and room-specific schematic PNGs. Only FLUX's
+with a `two-route-hud-v1` sample and role-specific illustrated PNGs. Only FLUX's
 PNG shows the closed circuit before power is transferred. PYRA sees the motor
 heat readings, and SPECTRA sees the shard sites. Teammates receive FLUX's route
 choice through public dialogue. Starting in window 2, the opt-in offline recovery
@@ -24,7 +25,7 @@ uses FLUX's position in each teammate's own window-opening image if the bridge
 is unpowered and the current window has no admitted callout. The circuit data
 stays private.
 
-The two-route provider contract `two-route-player-v1` uses the same schematic
+The two-route provider contract `two-route-player-v2` uses the same illustrated
 PNGs with `two-route-hud-v2`. The HUD adds self motion, terrain bounds, movement
 constants, interaction ranges, resources, remaining windows, exit status and
 bounded feedback from that robot's own events. Only SPECTRA gets shard locations

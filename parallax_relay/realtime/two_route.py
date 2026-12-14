@@ -6,11 +6,15 @@ from io import BytesIO
 import json
 import math
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageColor
 
+from ..illustration import (
+    CIRCUIT_ROW, CLOSED, CONSOLE, EXIT, FLUX_POSITION, HEAT, Mark, OPEN,
+    POSITION_ROW, SENSOR_FORMATS, SHARD, SIZE, render_player_view,
+)
 from ..protocol import ModelReply, Observation, ROLES, Usage
 from . import physics as p
-from .observations import _recent_consequences
+from .observations import VIEWPORT, _recent_consequences, actors, surface
 from .players import _command
 from .wire import TWO_ROUTE_HUD
 
@@ -147,13 +151,6 @@ def initial_world(viable_route: str) -> TwoRouteWorld:
     return TwoRouteWorld({role: p.Robot(x, x) for role, x in spawns.items()}, viable_route=viable_route)
 
 
-_CIRCUIT_MARKS = {'left': (150, 78), 'right': (700, 78)}
-_LIVE_TRACE = '#1b9d7e'
-_IMAGE_SIZE = (850, 295)
-_MARKER_STEM = (54, 78, 85)
-_MARKER_ROWS = dict(zip(ROLES, (191, 207, 223)))
-# The scan crosses FLUX's stem above its label and below the other two markers.
-_FLUX_SCAN_ROW = _MARKER_ROWS['FLUX'] - 5
 _LEGENDS = {
     'FLUX': 'The green CLOSED circuit can power its bridge. The other circuit is open.',
     'PYRA': 'The numbered thermal readings show the heat of each motor.',
@@ -166,56 +163,34 @@ _OBJECTIVES = {
 }
 
 
-def _schematic_x(position: int) -> int:
-    return 42 + (position - p.LEFT_EDGE) * 766 // (p.RIGHT_EDGE - p.LEFT_EDGE)
-
-
 def _player_image(world: TwoRouteWorld, role: str, window: int) -> bytes:
-    image = Image.new('RGB', _IMAGE_SIZE, '#edf1ea')
-    draw = ImageDraw.Draw(image)
-    x = _schematic_x
-
-    draw.text((25, 18), f'{role}   |   Window {window}', fill='#203236', font_size=20)
-    draw.text((25, 249), _LEGENDS[role], fill='#203236', font_size=16)
-    for bank in BANKS:
-        top = 175 - bank.top * 45 // p.TILE
-        draw.rectangle((x(bank.left), top, x(bank.right), 215), fill='#c9a878')
+    marks, traces = [], []
     for name, route in ROUTES.items():
-        label_x, _ = _CIRCUIT_MARKS[name]
-        draw.text((label_x, 51), name.upper(), fill='#203236', anchor='mm', font_size=18)
-        draw.line((x(route.deck.left), 175, x(route.deck.right), 175),
-                  width=6 if world.powered_route == name else 1,
-                  fill='#1b9d7e' if world.powered_route == name else '#778382')
-        draw.rectangle((x(route.motor) - 8, 151, x(route.motor) + 8, 175), fill='#74452f')
-        draw.text((x(route.exit), 152), 'EXIT', fill='#203236', anchor='ms', font_size=13)
-        if role == 'FLUX':
-            mark_x, mark_y = _CIRCUIT_MARKS[name]
-            closed = world.viable_route == name
-            draw.ellipse((mark_x - 8, mark_y - 8, mark_x + 8, mark_y + 8),
-                         fill=_LIVE_TRACE if closed else '#778382')
-            draw.text((mark_x, 100), 'CLOSED' if closed else 'OPEN', fill='#203236', anchor='mm', font_size=15)
+        powered = world.powered_route == name
+        unlocked = powered and world.exit_unlocked
+        marks.append(Mark(route.exit, route.bank.top, f'{name.title()} exit', EXIT,
+                          'exit-open' if unlocked else 'exit-closed'))
+        marks.append(Mark(route.motor, 0, '', CONSOLE, 'motor-console'))
+        if role == 'SPECTRA' and not (powered and world.shard_collected):
+            marks.append(Mark(route.shard, route.bank.top + 45, 'Shard', SHARD, 'memory-shard'))
         elif role == 'PYRA':
-            draw.text((label_x, 87), f'Motor heat {world.motor_heat[name]}',
-                      fill='#79372d', anchor='mm', font_size=18)
-        elif not (world.shard_collected and world.powered_route == name):
-            shard_x = x(route.shard)
-            draw.polygon(((shard_x, 170), (shard_x - 8, 182), (shard_x, 194), (shard_x + 8, 182)), fill='#9d590f')
-    for name in ROLES:
-        robot = world.robots[name]
-        robot_x = x(robot.x)
-        row = _MARKER_ROWS[name]
-        draw.line((robot_x, 175 - robot.y * 45 // p.TILE, robot_x, row), fill=_MARKER_STEM)
-        draw.text((robot_x, row), name[0], fill='#203236', anchor='mm', font_size=15)
-    with BytesIO() as stream:
-        image.save(stream, format='PNG')
-        return stream.getvalue()
+            heat = world.motor_heat[name]
+            marks.append(Mark(route.motor, 0, f'Heat {heat}', HEAT[heat], heat=heat))
+        elif role == 'FLUX':
+            closed = world.viable_route == name
+            traces.append((route.motor, (route.deck.left + route.deck.right) // 2, CLOSED if closed else OPEN))
+            marks.append(Mark(route.motor, 0, f'{name.title()} {"CLOSED" if closed else "OPEN"}',
+                              CLOSED if closed else OPEN, row=CIRCUIT_ROW))
+    decks = (surface(ROUTES[world.powered_route].deck),) if world.powered_route else ()
+    return render_player_view(role, window, world.tick, VIEWPORT, banks=tuple(map(surface, BANKS)),
+                              decks=decks, actors=actors(world), marks=marks, traces=traces)
 
 
 def observe(world: TwoRouteWorld, role: str, window: int, *, settings=None, consequences=()) -> Observation:
     robot = world.robots[role]
     hud = {
         'schema': 'two-route-hud-v1', 'role': role, 'window': window, 'sample_tick': world.tick,
-        'sensor_format': f'two-route-{role.lower()}-v1', 'schematic': _LEGENDS[role],
+        'sensor_format': SENSOR_FORMATS[role], 'schematic': _LEGENDS[role],
         'self': {'x': robot.x, 'y': robot.y, 'grounded': robot.grounded},
         'powered_route': world.powered_route,
         'routes': {name: {'motor': route.motor, 'lip': route.lip, 'exit': route.exit}
@@ -263,31 +238,30 @@ def sensor_description(world: TwoRouteWorld, role: str) -> str:
     return 'Optical schematic with the left and right shard sites.'
 
 
-def _read_circuit(png: bytes) -> str:
-    with Image.open(BytesIO(png)) as image:
-        live_color = (27, 157, 126)
-        closed = [name for name, point in _CIRCUIT_MARKS.items() if image.getpixel(point) == live_color]
+def _read_circuit(observation: Observation, routes: dict) -> str:
+    with Image.open(BytesIO(observation.image_png)) as image:
+        closed = [name for name, route in routes.items()
+                  if image.getpixel((VIEWPORT.x(route['motor']), CIRCUIT_ROW)) == ImageColor.getrgb(CLOSED)]
     if len(closed) != 1:
-        raise ValueError('Expected one closed circuit in the FLUX feed')
+        raise ValueError('Expected one closed circuit on the FLUX feed')
     return closed[0]
 
 
 def _visible_flux_route(observation: Observation, routes: dict) -> str | None:
-    """Find a single FLUX marker clearly inside a motor's staging area."""
+    """Read the visible FLUX position on the public location scale."""
     try:
         with Image.open(BytesIO(observation.image_png)) as image:
-            if image.format != 'PNG' or image.mode != 'RGB' or image.size != _IMAGE_SIZE:
+            if image.format != 'PNG' or image.mode != 'RGB' or image.size != SIZE:
                 return None
-            pixels = image.load()
-            marks = [x for x in range(image.width) if pixels[x, _FLUX_SCAN_ROW] == _MARKER_STEM]
+            marks = [x for x in range(image.width) if image.getpixel((x, POSITION_ROW + 3)) == FLUX_POSITION]
     except OSError:
         return None
     if len(marks) != 1:
         return None
     marker = marks[0]
     return next((name for name, route in routes.items()
-                 if _schematic_x(route['motor'] - MOTOR_REACH) < marker
-                 < _schematic_x(route['motor'] + MOTOR_REACH)), None)
+                 if VIEWPORT.x(route['motor'] - MOTOR_REACH) < marker
+                 < VIEWPORT.x(route['motor'] + MOTOR_REACH)), None)
 
 
 _CALLOUTS = {name: f'The {name} circuit is closed. Take the {name} route.' for name in ROUTES}
@@ -360,7 +334,7 @@ class TrialAgent:
             delay = self.first_callout_delay
         if delay:
             await asyncio.sleep(delay)
-        circuit = _read_circuit(request.observation.image_png) if self.role == 'FLUX' else None
+        circuit = _read_circuit(request.observation, request.observation.hud['routes']) if self.role == 'FLUX' else None
         body = {'request_id': request.request_id, 'window': request.window}
         if request.phase == 'commit':
             actions = [] if self.role == 'FLUX' and self.stop_flux_at_fork else _plan(

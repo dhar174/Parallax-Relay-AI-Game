@@ -6,6 +6,11 @@ demo gives SPECTRA, PYRA, and FLUX two development rooms to cross together. Each
 robot runs its accepted command sequence from the same simulation tick. See the
 [real-time demo](docs/REALTIME_DEMO.md) and [game vision](docs/REALTIME_GAME_VISION.md).
 
+New matches use illustrated, role-specific player views in both game drivers.
+SPECTRA sees the optical scene and shard, PYRA sees Thermal Bloom, and FLUX
+sees Circuit Relief. The game uses the spectator's artwork and geometry in
+each player's sampled PNG. Private clues appear only in their owner's feed.
+
 The turn-based baseline runs nine curated rooms through its own match driver.
 Each robot sees a different sensor image, exchanges public messages, and commits
 one action under a sealed barrier. A deterministic Python engine resolves the turn.

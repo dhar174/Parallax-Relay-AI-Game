@@ -67,6 +67,7 @@ class ThermalBloomTests(unittest.TestCase):
         image = render_thermal_bloom(sample)
 
         world.cell_collected = world.shard_collected = True
+        self.assertEqual(observe(world, 'PYRA', 1, settings), before)
         world.robots['FLUX'].x += physics.TILE // 4
         world.robots['FLUX'].y += physics.BANK_HEIGHT
         world.robots['SPECTRA'].y += physics.BANK_HEIGHT
@@ -74,7 +75,8 @@ class ThermalBloomTests(unittest.TestCase):
 
         self.assertNotEqual(observe(world, 'FLUX', 1, settings).image_png, flux.image_png)
         self.assertNotEqual(observe(world, 'SPECTRA', 1, settings).image_png, spectra.image_png)
-        self.assertEqual((after.image_png, after.hud), (before.image_png, before.hud))
+        self.assertNotEqual(after.image_png, before.image_png)
+        self.assertEqual(after.hud, before.hud)
         self.assertEqual(sample_pyra_thermal(world), sample)
         self.assertEqual(render_thermal_bloom(sample_pyra_thermal(world)), image)
 

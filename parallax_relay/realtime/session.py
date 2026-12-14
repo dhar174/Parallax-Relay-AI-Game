@@ -11,6 +11,7 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 import time
 
+from ..illustration import FORMAT, art_digest
 from ..protocol import ROLES
 from ..provenance import collect_environment, collect_source
 from ..rooms import get_room
@@ -103,6 +104,7 @@ class Session:
             room_details = {'two_route': initial_config, 'profile': profile.name}
         self.journal.private('configuration', version=1, settings=settings.model_dump(), latency=latency,
                              room_version=room_version,
+                             player_feed={'format': FORMAT, 'art_sha256': art_digest()},
                              contract=None if mode == 'baseline' else contract_identity(two_route=bool(viable_route)),
                              source=collect_source(Path(__file__).resolve().parents[2]),
                              environment=collect_environment(),
@@ -173,7 +175,7 @@ class Session:
         self._sample_descriptions[role, window] = description
 
     def _has_illustration(self, role):
-        return not self.two_route and self.mode != 'baseline' and role in ('PYRA', 'FLUX')
+        return role in ROLES
 
     def feed_description(self, role, window):
         description = self._sample_descriptions.get((role, window))

@@ -15,7 +15,8 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 from .engine import resolve_turn, score
-from .state import initial_world, public_hud
+from .state import initial_world
+from .observations import observe
 from .scripted import PLAN, FIRST_BROADCAST
 from .render import render_png
 
@@ -40,10 +41,11 @@ def run(out: Path) -> dict:
         observations = {}
         for role in world.robots:
             image_name = f"turn_{idx:02d}_{role.lower()}.png"
-            (out/image_name).write_bytes(render_png(world, role))
+            sample = observe(world, role)
+            (out/image_name).write_bytes(sample.image_png)
             observations[role] = {
                 "image": image_name,
-                "hud": public_hud(world, role),
+                "hud": sample.hud,
             }
         (out/f"turn_{idx:02d}_spectator.png").write_bytes(render_png(world,"SPECTATOR"))
         after = resolve_turn(world, actions)

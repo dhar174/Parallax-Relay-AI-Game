@@ -11,11 +11,10 @@ import httpx
 
 from parallax_relay.providers import HTTPAgent
 from parallax_relay.realtime import session as driver
-from parallax_relay.realtime.flux_view import render_circuit_relief
 from parallax_relay.realtime.journal import replay
-from parallax_relay.realtime.observations import observe, sample_flux_circuit, sample_pyra_thermal
+from parallax_relay.illustration import SENSOR_FORMATS
+from parallax_relay.realtime.observations import observe
 from parallax_relay.realtime.physics import initial_world, step
-from parallax_relay.realtime.pyra_view import render_thermal_bloom
 from parallax_relay.realtime.settings import load_profile, make_live_agents
 from parallax_relay.realtime.wire import response_schema
 
@@ -130,12 +129,9 @@ class HydrogenProfileTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(inputs), 18)
             world = initial_world()
             for window in range(1, 4):
-                expected = {
-                    'PYRA': ('thermal-bloom-v1', render_thermal_bloom(sample_pyra_thermal(world))),
-                    'FLUX': ('circuit-relief-v1', render_circuit_relief(sample_flux_circuit(world))),
-                    'SPECTRA': ('optical-schematic-v1', observe(world, 'SPECTRA', window, profile.settings).image_png),
-                }
-                for role, (sensor_format, png) in expected.items():
+                expected = {role: observe(world, role, window, profile.settings) for role in SENSOR_FORMATS}
+                for role, observation in expected.items():
+                    sensor_format, png = SENSOR_FORMATS[role], observation.image_png
                     record = observations[window, role]
                     for phase in ('broadcast', 'commit'):
                         image, hud = inputs[window, phase, role]

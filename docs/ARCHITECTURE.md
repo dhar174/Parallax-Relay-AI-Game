@@ -36,10 +36,13 @@ submitted plans sealed. The renderer displays committed poses and events.
 Browser frame timing cannot affect physics.
 
 The real-time observation projection gives each player a role-specific PNG and
-a versioned physics HUD from one sampled tick. In Raised Span, SPECTRA uses the baseline optical
-renderer. PYRA and FLUX render Thermal Bloom and Circuit Relief from their own
-allowlisted samples. In the two-route room, `two_route.py` projects role-specific
-schematics and a physics HUD. The live session takes a host-only circuit selection
+a versioned physics HUD from one sampled tick. Raised Span, two-route, and the
+turn-based catalog all use `parallax_relay/illustration.py`. The renderer accepts
+terrain, robot poses and role-filtered landmarks. It uses the spectator's artwork
+and foot anchors at the sampled tick. Keep room secrets in the role projection.
+For a new room, project each clue explicitly to its owner and test that changing
+the hidden clue leaves the other roles' PNGs and HUDs identical while the public
+state is fixed. The live session takes a host-only circuit selection
 separately from the offline controller options. The provider adapters attach the observation's PNG and
 use the selected request contract for instructions and output shape. Local
 manual input goes through the real-time validator and scheduler.

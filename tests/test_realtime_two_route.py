@@ -26,6 +26,15 @@ class TwoRouteTests(unittest.TestCase):
                 self.assertEqual('shards' in left_feed.hud, role == 'SPECTRA')
                 self.assertEqual(left_feed.image_png == right_feed.image_png, role != 'FLUX')
 
+    def test_thermal_and_optical_inputs_remain_private(self):
+        world = two_route.initial_world('left')
+        before = {role: two_route.observe(world, role, 1) for role in ROLES}
+        world.motor_heat['left'] = 1
+        for role in ROLES:
+            after = two_route.observe(world, role, 1)
+            self.assertEqual(before[role].hud, after.hud)
+            self.assertEqual(before[role].image_png == after.image_png, role != 'PYRA')
+
     def test_only_the_viable_motor_can_power_a_bridge_after_venting(self):
         world = two_route.initial_world('right')
         into_motor = {'PYRA': [two_route._command('VENT')],

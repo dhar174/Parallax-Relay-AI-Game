@@ -148,7 +148,8 @@ class TwoRouteProviderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(match.world.powered_route, route)
             self.assertEqual(replay(out)["identity_status"], "bound")
             self.assertEqual(len(inputs), 24)
-            self.assertIsNone(match.illustrated_feed("FLUX", 1))
+            for role in ROLES:
+                self.assertEqual(match.illustrated_feed(role, 1), match.feed(role, 1))
             events = [json.loads(line) for line in (out / "events.jsonl").read_bytes().splitlines()]
             self.assertEqual((events[0]["room_version"], events[0]["mode"]), (two_route.ROOM_VERSION, "live"))
             self.assertNotIn("viable_route", json.dumps(events))
