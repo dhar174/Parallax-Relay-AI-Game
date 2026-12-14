@@ -229,6 +229,41 @@ FLUX between the motors while it stays silent. This exercises the ambiguous
 position case through the same room and action clock. See the
 [paced visual recovery comparison](verification/2026-11-30-two-route-follow-flux.md).
 
+## Check the two-route provider profile
+
+Run either check offline. Each constructs the matching opening observations,
+quotes the first broadcast, and prints the supervised live command. No keys or
+provider requests are needed for the check.
+
+```bash
+python -m parallax_relay.realtime --check --profile dev-two-route-hydrogen-v1 --viable-route right
+python -m parallax_relay.realtime --check --profile dev-two-route-hydrogen-v1 --viable-route left
+```
+
+For one explicitly authorized match, verify provider access, current rates and
+the local credentials first. Use the printed command for the approved side.
+The launcher starts the match immediately and prints its loopback viewer URL.
+The viewer cannot start or restart paid matches. Keep the recording private.
+
+SPECTRA and PYRA use independent GPT-6 Luna contexts. FLUX uses Gemini 4 Hydrogen
+with low thinking. Each sees its own schematic PNG and physics HUD. Only FLUX's
+image identifies the closed circuit. The models choose their own messages and
+actions. Injected delays, silence, guesses, holding and visual fallback controls
+are confined to the local controller experiment.
+
+The profile allows five 120-tick windows at 60 Hz, one public broadcast then
+sealed commitment with physics frozen, 20 seconds per phase, 30 total attempts
+without retries, and 240 seconds overall plus up to five seconds of cleanup.
+Each attempt has a 4,096 output-token limit and an 8,192 image-token accounting
+reserve. The host reserves a full phase against the $1 local estimate before
+dispatch. Provider billing can differ. The deadline or budget can stop play early.
+
+On December 14, 2026, the standard input and output rates per million tokens
+were $0.10 and $0.50 for [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna.md)
+and $1.50 and $7.50 for [Hydrogen](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen).
+The [offline transport regression](../tests/test_realtime_two_route_live.py)
+uses synthetic replies for both circuits. It tests wiring and replay only.
+
 ## Verify a physics recording
 
 Use the output directory printed by the launcher in place of `PATH`. Individual

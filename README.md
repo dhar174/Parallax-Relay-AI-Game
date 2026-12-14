@@ -2,7 +2,7 @@
 
 Parallax Relay is developing into a real-time cooperative platformer, adventure,
 and puzzle game for three independent multimodal AI players. The local physics
-demo gives SPECTRA, PYRA, and FLUX one development room to cross together. Each
+demo gives SPECTRA, PYRA, and FLUX two development rooms to cross together. Each
 robot runs its accepted command sequence from the same simulation tick. See the
 [real-time demo](docs/REALTIME_DEMO.md) and [game vision](docs/REALTIME_GAME_VISION.md).
 
@@ -94,6 +94,12 @@ The reactive demo uses one discussion round, a ten-second phase timeout, and
 frozen physics during discussion and commitment. The [real-time walkthrough](docs/REALTIME_DEMO.md)
 covers timing overrides, manual commands, missed jumps, and recording verification.
 
+In the [two-route room](docs/REALTIME_DEMO.md#try-the-two-route-development-room),
+only FLUX can see which circuit is closed. Watch the local controllers coordinate
+with `python -m parallax_relay.realtime --offline two-route --spectate`.
+The [provider profile](docs/REALTIME_DEMO.md#check-the-two-route-provider-profile)
+uses independent players and requires an explicit circuit selection.
+
 ## How the turn-based baseline works
 
 The default room, **The Split Span**, is a single horizontal lane. The
@@ -159,7 +165,7 @@ The turn-based catalog has nine curated rooms. Three development rooms support
 tuning. The six held-out rooms require registered protocol-2 confirmation or
 [protocol-3 exploratory validation](docs/EXPLORATORY_STUDY.md). Host certificates
 establish solvability, and the original fixed script serves as a Split Span
-memorization control. The real-time demo runs in a separate development room.
+memorization control. The real-time rooms run separately.
 Speech synthesis, further physics rooms, and evaluation of real-time model
 cooperation remain future work.
 

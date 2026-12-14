@@ -25,8 +25,8 @@ All module names above are relative to `parallax_relay/`.
 
 ## Real-time development room
 
-The `parallax_relay.realtime` package owns a separate fixed-step development
-room. Its Python physics solver applies inputs, handles contacts and recovery,
+The `parallax_relay.realtime` package owns two fixed-step development
+rooms. Its Python physics solver applies inputs, handles contacts and recovery,
 and evaluates completion. The host paces the default 60 Hz simulation and owns
 the window clock. At each window it samples all three role observations at one
 tick, coordinates the phases and installs the sealed team programs on one shared
@@ -36,9 +36,11 @@ submitted plans sealed. The renderer displays committed poses and events.
 Browser frame timing cannot affect physics.
 
 The real-time observation projection gives each player a role-specific PNG and
-a versioned physics HUD from one sampled tick. SPECTRA uses the baseline optical
+a versioned physics HUD from one sampled tick. In Raised Span, SPECTRA uses the baseline optical
 renderer. PYRA and FLUX render Thermal Bloom and Circuit Relief from their own
-allowlisted samples. The provider adapters attach the observation's PNG and
+allowlisted samples. In the two-route room, `two_route.py` projects role-specific
+schematics and a physics HUD. The live session takes a host-only circuit selection
+separately from the offline controller options. The provider adapters attach the observation's PNG and
 use the selected request contract for instructions and output shape. Local
 manual input goes through the real-time validator and scheduler.
 

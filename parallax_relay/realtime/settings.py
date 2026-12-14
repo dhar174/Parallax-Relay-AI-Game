@@ -51,7 +51,9 @@ class Settings(BaseModel):
 
 _V2_SETTINGS = Settings(max_windows=7, communication_rounds=1, max_calls=42)
 # Each name fixes the limits, FLUX model, and requested thinking level.
+TWO_ROUTE_PROFILE = 'dev-two-route-hydrogen-v1'
 _LIVE_PROFILES = {
+    TWO_ROUTE_PROFILE: (Settings(max_windows=5, communication_rounds=1, max_calls=30), 'gemini-4-hydrogen', 'low'),
     'dev-bridge-live-v1': (Settings(), 'gemini-3.5-flash-lite', None),
     'dev-bridge-live-v2': (_V2_SETTINGS, 'gemini-3.5-flash-lite', None),
     'dev-bridge-hydrogen-v2': (_V2_SETTINGS, 'gemini-4-hydrogen', 'low'),
@@ -98,6 +100,13 @@ class Profile(BaseModel):
                for role, player in self.players.items()):
             raise ValueError('Live proposal roster does not match the approved profile')
         return self
+
+    def validate_route(self, route: str | None) -> None:
+        if self.name == TWO_ROUTE_PROFILE:
+            if route not in ('left', 'right'):
+                raise ValueError('The two-route profile requires a circuit selection')
+        elif route is not None:
+            raise ValueError('The bridge profile takes no circuit selection')
 
     @property
     def rates(self) -> dict[str, Rates]:

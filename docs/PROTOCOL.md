@@ -24,6 +24,15 @@ uses FLUX's position in each teammate's own window-opening image if the bridge
 is unpowered and the current window has no admitted callout. The circuit data
 stays private.
 
+The two-route provider contract `two-route-player-v1` uses the same schematic
+PNGs with `two-route-hud-v2`. The HUD adds self motion, terrain bounds, movement
+constants, interaction ranges, resources, remaining windows, exit status and
+bounded feedback from that robot's own events. Only SPECTRA gets shard locations
+in its HUD. Motor heat and the circuit clue stay in the respective sensor images.
+The powered side becomes visible to everyone once power transfers. The host
+publishes one broadcast phase before sealed commitment. No local controller
+chooses or corrects the models' actions.
+
 Since `realtime-player-v2`, `your_previous_commit_rejection` is null or reports the
 validator's reason for rejecting that role's plan in the previous window. The
 host supplies `actual` and `limit` for command count, duration, and action
