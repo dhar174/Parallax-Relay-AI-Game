@@ -23,18 +23,27 @@ from .observations import observe
 from .physics import initial_world
 from .recovery import interruption_receipt, save_receipt
 from .server import SpectatorServer, serve
-from .settings import LIVE_PROFILE_NAMES, Settings, describe_profile, load_profile
+from . import two_route
+from .settings import LIVE_PROFILE_NAMES, TWO_ROUTE_PROFILE, Settings, describe_profile, load_profile
 from .supervise import supervise_command
 from .wire import make_request
 
 
-def check_profile(profile):
+def check_profile(profile, *, viable_route=None):
     """Quote the actual opening broadcast without credentials, clients or calls."""
     data = describe_profile(profile)
     settings = profile.settings
-    world = initial_world()
+    profile.validate_route(viable_route)
+    if viable_route:
+        world = two_route.initial_world(viable_route)
+        data.update(room=two_route.ROOM_NAME, viable_route=viable_route)
+        data['live_command'] += f' --viable-route {viable_route}'
+        samples = {role: two_route.observe(world, role, 1, settings=settings) for role in ROLES}
+    else:
+        world = initial_world()
+        samples = {role: observe(world, role, 1, settings) for role in ROLES}
     requests = {
-        role: make_request(observe(world, role, 1, settings), 'broadcast', (), [], '', 1,
+        role: make_request(samples[role], 'broadcast', (), [], '', 1,
                            '0' * 32, settings)
         for role in ROLES
     }
@@ -63,10 +72,10 @@ def _parent_control(session, cleanup_seconds):
     session.close()
 
 
-def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *, outer_deadline=None, trial=None):
+def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *, outer_deadline=None, trial=None, viable_route=None):
     from .session import Session
     session = Session(out, mode, settings, profile=profile, latency=latency,
-                      run_id=run_id, outer_deadline=outer_deadline, trial=trial)
+                      run_id=run_id, outer_deadline=outer_deadline, trial=trial, viable_route=viable_route)
     print(f'Recording: {out.resolve()}', flush=True)
     if spectate and mode != 'live':
         def new_session():
@@ -107,8 +116,13 @@ def _live_child():
     # The public CLI always supervises this invocation. Only validated fixed
     # profile settings are used; credentials stay in the provider environment.
     try:
-        profile_name, deadline_text, out, run_id = sys.argv[1:]
+        profile_name, deadline_text, out, run_id, *routes = sys.argv[1:]
         profile = load_profile(profile_name)
+        options = {}
+        if routes:
+            route, = routes
+            options['viable_route'] = route
+        profile.validate_route(options.get('viable_route'))
         deadline = float(deadline_text)
         if not math.isfinite(deadline) or deadline > monotonic() + profile.settings.wall_seconds:
             raise ValueError('Invalid shared deadline')
@@ -116,7 +130,7 @@ def _live_child():
         print('Invalid supervised live worker configuration.', file=sys.stderr)
         return 2
     return _run(Path(out), 'live', profile.settings, profile, True, run_id=run_id,
-                outer_deadline=deadline)
+                outer_deadline=deadline, **options)
 
 
 def main(argv=None):
@@ -139,7 +153,7 @@ def main(argv=None):
     parser.add_argument('--communication-rounds', type=int, choices=(1, 2))
     parser.add_argument('--latency', choices=('demo', 'historical'), default='demo',
                         help='Replay the nine measured call delays in the offline HTTP fixture.')
-    parser.add_argument('--viable-route', choices=('left', 'right'), help='Closed circuit in the offline two-route room.')
+    parser.add_argument('--viable-route', choices=('left', 'right'), help='Closed circuit in the two-route room. Required for its live profile and check.')
     parser.add_argument('--first-callout-delay', type=float, metavar='SECONDS',
                         help='Delay the first FLUX broadcast in the offline two-route room.')
     parser.add_argument('--missing-callout', choices=MISSING_CALLOUT_POLICIES,
@@ -160,6 +174,9 @@ def main(argv=None):
     trial_options = {key: getattr(args, key) for key in ('viable_route', 'first_callout_delay',
                      'missing_callout', 'suppress_callout', 'follow_flux', 'stop_flux_at_fork')
                      if getattr(args, key) is not None}
+    if args.profile == TWO_ROUTE_PROFILE:
+        if not trial_options.pop('viable_route', None):
+            parser.error('The two-route profile requires --viable-route left or right')
     if args.offline != 'two-route' and trial_options:
         parser.error('Circuit and callout controls require --offline two-route')
     if args.offline == 'two-route' and overrides.keys() - {'phase_timeout_seconds'}:
@@ -175,7 +192,7 @@ def main(argv=None):
             print(json.dumps(replay(args.verify_record), indent=2))
             return 0
         if args.check:
-            print(json.dumps(check_profile(load_profile(args.profile)), indent=2))
+            print(json.dumps(check_profile(load_profile(args.profile), viable_route=args.viable_route), indent=2))
             return 0
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
         out = args.out or Path('runs') / f'realtime_{stamp}_{uuid4().hex[:8]}'
@@ -187,6 +204,8 @@ def main(argv=None):
             deadline = monotonic() + profile.settings.wall_seconds
             command = [sys.executable, '-c', 'from parallax_relay.realtime.__main__ import _live_child; '
                        'raise SystemExit(_live_child())', profile.name, str(deadline), str(out), run_id]
+            if args.viable_route:
+                command.append(args.viable_route)
             outcome = supervise_command(command, timeout_seconds=profile.settings.wall_seconds,
                                         cleanup_seconds=profile.settings.cleanup_seconds, control_pipe=True,
                                         outer_deadline=deadline)

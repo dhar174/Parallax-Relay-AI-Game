@@ -21,7 +21,11 @@ paid run configuration locally, use:
 python -m parallax_relay.realtime --profile dev-bridge-live-v2 --check
 ```
 
-The check requires no credentials and makes no provider requests. The v2 profile
+For the [two-route provider profile](REALTIME_DEMO.md#check-the-two-route-provider-profile),
+use `python -m parallax_relay.realtime --check --profile dev-two-route-hydrogen-v1 --viable-route right`.
+The selection must be `left` or `right`. This profile allows five windows and 30 attempts.
+
+Both checks require no credentials and make no provider requests. The v2 profile
 allows up to seven windows, one discussion round, and 42 provider attempts. It
 keeps the 20-second phase timeout, 240-second overall deadline, and $1 local
 estimated-spend limit. A paid run requires separate explicit authorization for

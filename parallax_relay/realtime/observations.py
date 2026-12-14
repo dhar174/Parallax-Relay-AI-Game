@@ -47,7 +47,7 @@ _SURFACES = {'left_bank': 'starting bank', 'far_bank': 'raised bank', 'deck': 'b
              'left_wall': 'left wall', 'right_wall': 'right wall'}
 
 
-def _recent_consequences(events, role, sample_tick):
+def _recent_consequences(events, role, sample_tick, *, surfaces=_SURFACES):
     rows = []
     for event in reversed(events):
         if event.get('role') != role:
@@ -63,8 +63,8 @@ def _recent_consequences(events, role, sample_tick):
         if text is None:
             continue
         surface = event.get('surface')
-        if kind in ('landing', 'side_contact', 'underside_contact') and isinstance(surface, str) and surface in _SURFACES:
-            text += f' Contact with the {_SURFACES[surface]}.'
+        if kind in ('landing', 'side_contact', 'underside_contact') and isinstance(surface, str) and surface in surfaces:
+            text += f' Contact with the {surfaces[surface]}.'
         rows.append({'tick': tick, 'kind': kind, 'text': text})
         if len(rows) == 6:
             break

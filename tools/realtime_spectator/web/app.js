@@ -27,7 +27,7 @@ let dialogueTotal = 0, currentGroup = null, connected = false, startedHere = fal
 let restoringSpeech = false, restoredSpeech = null;
 let feedGeneration = 0, feedKey = '', imageURL = '', announcementTimer = 0;
 let controlPending = '', restartAvailable = false;
-let recordingFailed = false;
+let recordingFailed = false, twoRoute = false;
 
 function make(tag, parent, text = '') {
   const el = document.createElement(tag);
@@ -83,7 +83,7 @@ const illustratedFeeds = {FLUX: 'Circuit Relief', PYRA: 'Thermal Bloom'};
 function configure(data) {
   if (typeof data.mode === 'string') mode = data.mode;
   scene.baseline = mode === 'baseline';
-  const twoRoute = mode === 'two-route';
+  twoRoute = mode === 'two-route' || data.room_version === 'two-route-physics-v1';
   const picker = byId('sensor-select');
   for (const option of picker.options) {
     const role = option.value;
@@ -173,7 +173,7 @@ function resizeSensorImage(enlarged) {
 
 async function showFeed() {
   const role = byId('sensor-select').value;
-  const illustration = !scene.baseline && mode !== 'two-route' && illustratedFeeds[role];
+  const illustration = !scene.baseline && !twoRoute && illustratedFeeds[role];
   const spectator = role === 'SPECTATOR';
   byId('stage-viewport').hidden = byId('stage-controls').hidden = !spectator;
   byId('room-guide').hidden = !spectator;

@@ -21,7 +21,7 @@ MAX_WAIT_TICKS = 120
 RUN_TICKS_PER_POINT = 15
 ACTION_COST = 2
 
-REALTIME_RULES = f"""You control one robot in the Parallax Relay platform room. Work with the other
+_COMMON_RULES = f"""You control one robot in the Parallax Relay platform room. Work with the other
 robots to power the bridge, recover the shard and bring everyone grounded to extraction.
 Your observation and sensor image belong to your role. Read the HUD's sensor_format and
 schematic legend for the marks in your PNG. Use the HUD for your exact elevation, velocity,
@@ -51,12 +51,34 @@ and COLLECT each occupy one tick and cost {ACTION_COST} points. WAIT takes 1 thr
 limits. Remaining ticks are neutral. Releasing drive stops horizontal motion. Gravity and
 vertical motion continue. Robots may overlap. Support is required to jump.
 
-PYRA can vent a motor from nearby ground for one coolant, reducing heat by three. FLUX can
+"""
+
+
+REALTIME_RULES = _COMMON_RULES + """PYRA can vent a motor from nearby ground for one coolant, reducing heat by three. FLUX can
 reroute from nearby ground for two energy when adding two heat would leave at most four.
 On a shared tick, venting resolves before rerouting. A powered bridge supports crossing.
 Jump to clear the raised far bank. Grounded SPECTRA can collect a nearby shard and grounded
 FLUX can collect a nearby energy cell. A fall returns that robot to its checkpoint and ends
 its commands for the window. A proposed or scheduled action can fail. Check the next HUD."""
+
+
+TWO_ROUTE_HUD = 'two-route-hud-v2'
+TWO_ROUTE_CONTRACT = 'two-route-player-v1'
+TWO_ROUTE_RULES = _COMMON_RULES + """There are two routes from the central island. Only FLUX sees which circuit is CLOSED.
+Coordinate via one public broadcast before each commit. Only the closed side can be powered.
+PYRA vents a nearby hot motor from the island for one coolant, reducing heat by three.
+FLUX reroutes there for two energy if adding two heat leaves at most four. On a shared
+tick VENT resolves before REROUTE. Use the motor on the intended side within motor_range.
+Only the powered deck supports crossing. The lip is the furthest foot center before the
+raised face without jumping. Jump early enough to clear the face. Drive moves horizontally
+before gravity subtracts from vertical velocity and height updates each tick.
+On the powered side, grounded SPECTRA must COLLECT within collect_radius of the shard,
+then all three robots must be grounded within exit_radius of that exit. A fall returns
+you to your checkpoint and ends your commands for the window. Check the next HUD."""
+
+
+def _contract(two_route: bool) -> tuple[str, str]:
+    return (TWO_ROUTE_CONTRACT, TWO_ROUTE_RULES) if two_route else (CONTRACT_VERSION, REALTIME_RULES)
 
 
 class PlanSettings(Protocol):
@@ -121,13 +143,14 @@ def response_schema(phase: Phase) -> dict:
     return _object_schema(properties)
 
 
-def contract_identity() -> dict:
+def contract_identity(*, two_route: bool = False) -> dict:
     """Archive the public contract with digests of its UTF-8 text and canonical JSON schemas."""
+    version, rules = _contract(two_route)
     schemas = {phase: response_schema(phase) for phase in PHASES}
     return {
-        'version': CONTRACT_VERSION,
-        'system_rules': REALTIME_RULES,
-        'system_rules_sha256': hashlib.sha256(REALTIME_RULES.encode('utf-8')).hexdigest(),
+        'version': version,
+        'system_rules': rules,
+        'system_rules_sha256': hashlib.sha256(rules.encode('utf-8')).hexdigest(),
         'response_schemas': schemas,
         'response_schema_sha256_by_phase': {phase: canonical_hash(schema) for phase, schema in schemas.items()},
         'local_limits': {'max_reply_chars': MAX_REPLY_CHARS, 'max_notes_chars': MAX_NOTES_CHARS,
@@ -305,12 +328,16 @@ class RealtimeRequest(AgentRequest):
     def window(self) -> int:
         return self.observation.turn
 
+    @property
+    def contract(self) -> tuple[str, str]:
+        return _contract(self.observation.hud.get('schema') == TWO_ROUTE_HUD)
+
     def wire_contract(self) -> tuple[str, dict]:
-        return REALTIME_RULES, response_schema(self.phase)
+        return self.contract[1], response_schema(self.phase)
 
     def prompt_text(self) -> str:
         return json.dumps({
-            'contract_version': CONTRACT_VERSION, 'role': self.role, 'window': self.window,
+            'contract_version': self.contract[0], 'role': self.role, 'window': self.window,
             'phase': self.phase, 'request_id': self.request_id, 'limits': asdict(self.limits),
             'observation': self.observation.hud,
             'public_messages': [_message_payload(m) for m in self.messages],

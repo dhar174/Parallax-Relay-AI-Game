@@ -71,6 +71,28 @@ async function screenshot(page, name) {
   await writeFile(join(output, `${name}.json`), JSON.stringify(receipt, null, 2));
 }
 
+test('two-route live viewer uses schematic feeds and keeps launcher ownership', async t => {
+  const origin = await server(t, 'two-route');
+  const page = await pageFor(t, origin, {width: 1280, height: 800});
+  // Replay the offline server's room and status as a launcher-owned match.
+  await page.route(new URL('/api/**', origin).href, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if ('mode' in data) {
+      data.mode = 'live';
+      data.restart_available = false;
+    }
+    for (const event of data.events || []) if (event.kind === 'match') event.mode = 'live';
+    await route.fulfill({response, json: data});
+  });
+  await page.reload();
+  await page.locator('#scene-heading').filter({hasText: 'Two-route development room'}).waitFor();
+  assert.equal(await page.locator('#source').textContent(), 'Live model run');
+  assert.match(await page.locator('#terrain-description').textContent(), /Two bridges/);
+  assert.match(await page.locator('#sensor-select option[value=FLUX]').textContent(), /Circuit feed/);
+  assert.equal(await page.locator('#start').isDisabled(), true);
+});
+
 test('two-route spectator shows the public callout, the powered route and extraction', {timeout: 90000}, async t => {
   const origin = await server(t, 'two-route');
   const page = await pageFor(t, origin, {width: 1280, height: 800});

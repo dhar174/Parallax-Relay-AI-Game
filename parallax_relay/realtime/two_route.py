@@ -1,4 +1,4 @@
-"""Offline two-route development room and its role-local playtest fixtures."""
+"""Two-route development room and its role-local offline playtest fixtures."""
 
 import asyncio
 from dataclasses import dataclass, field
@@ -10,7 +10,9 @@ from PIL import Image, ImageDraw
 
 from ..protocol import ModelReply, Observation, ROLES, Usage
 from . import physics as p
+from .observations import _recent_consequences
 from .players import _command
+from .wire import TWO_ROUTE_HUD
 
 
 ROOM_VERSION = 'two-route-physics-v1'
@@ -47,6 +49,8 @@ ROUTES = {
                    p.Solid('right_deck', START_BANK.right, 10 * p.TILE, p.DECK.bottom, 0)),
 }
 BANKS = (ROUTES['left'].bank, START_BANK, ROUTES['right'].bank)
+_SURFACES = {solid.name: solid.name.replace('_', ' ')
+             for solid in (*BANKS, ROUTES['left'].deck, ROUTES['right'].deck)}
 
 
 def _route_geometry() -> dict:
@@ -207,7 +211,7 @@ def _player_image(world: TwoRouteWorld, role: str, window: int) -> bytes:
         return stream.getvalue()
 
 
-def observe(world: TwoRouteWorld, role: str, window: int) -> Observation:
+def observe(world: TwoRouteWorld, role: str, window: int, *, settings=None, consequences=()) -> Observation:
     robot = world.robots[role]
     hud = {
         'schema': 'two-route-hud-v1', 'role': role, 'window': window, 'sample_tick': world.tick,
@@ -222,6 +226,32 @@ def observe(world: TwoRouteWorld, role: str, window: int) -> Observation:
     if role == 'SPECTRA':
         hud['shards'] = {name: route.shard for name, route in ROUTES.items()}
         hud['shard_recovered'] = world.shard_collected
+    # Preserve the original fixture projection. Only provider requests need the
+    # full movement contract, which must never include the circuit selection.
+    if settings is not None:
+        hud.update({
+            'schema': TWO_ROUTE_HUD,
+            'schematic': _LEGENDS[role] + ' S, P and F mark robot columns. A thick line is a powered deck.',
+            'units_per_tile': p.TILE,
+            'coordinates': 'Foot center x increases right, sole height y increases up. Distances in subunits, '
+                           'drive and velocities in subunits per tick. Terrain arrays are [left, right, top].',
+            'windows_remaining_including_this': settings.max_windows - window + 1,
+            'island': [START_BANK.left, START_BANK.right, START_BANK.top],
+            'movement': {'ticks_per_second': p.TICK_RATE, 'drive': p.DRIVE, 'half_width': p.HALF_WIDTH,
+                         'height': p.HEIGHT, 'jump_impulse': p.JUMP_IMPULSE, 'gravity': p.GRAVITY},
+            'interactions': {'motor_range': MOTOR_REACH, 'exit_radius': p.EXIT_RADIUS,
+                             'collect_radius': p.COLLECT_RADIUS, 'heat_limit': p.HEAT_LIMIT,
+                             'vent_cooling': p.VENT_COOLING, 'vent_coolant': p.VENT_COOLANT,
+                             'reroute_heat': p.REROUTE_HEAT, 'reroute_energy': p.REROUTE_ENERGY},
+            'resources': {'energy': world.energy, 'coolant': world.coolant},
+            'exit_unlocked': world.exit_unlocked,
+            'your_feedback': {'recent_consequences': _recent_consequences(
+                consequences, role, world.tick, surfaces=_SURFACES)},
+        })
+        hud['self'].update(vx=robot.vx, vy=robot.vy, facing=robot.facing)
+        for name, route in ROUTES.items():
+            hud['routes'][name].update(bank=[route.bank.left, route.bank.right, route.bank.top],
+                                       deck=[route.deck.left, route.deck.right, route.deck.top])
     return Observation(role, window, json.dumps(hud, separators=(',', ':')), _player_image(world, role, window))
 
 

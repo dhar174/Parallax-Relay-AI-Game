@@ -27,7 +27,13 @@ Two-route v2 recordings include the `two-route-physics-v1` room identity and the
 initial circuit selection in the private simulation's initial row. Replay uses
 this selection to reconstruct the starting world. Raised Span recordings use
 the original starting world when the room field is absent.
-The private two-route configuration records the opening `missing_callout`
+The public match event and spectator status identify the room by `room_version`.
+A provider-backed two-route match retains mode `live`. Its private configuration
+records the profile name, two-route version and circuit selection, and archives
+the `two-route-player-v1` rules and schema digests. Each role observation records
+the `two-route-hud-v2` HUD and schematic PNG digest. The initial simulation row
+uses the same room identity as the offline room.
+The private offline two-route configuration records the opening `missing_callout`
 policy and the `suppress_callout`, `follow_flux`, and `stop_flux_at_fork`
 settings. These fields describe the local controller experiment. The physics
 verifier still reads the recorded actions.
