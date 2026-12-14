@@ -10,19 +10,13 @@ from pathlib import Path
 from threading import Lock
 from typing import Protocol
 
+from ..illustration import ART as RUNTIME_ART, RUNTIME_ART_FILES
 from ..protocol import MAX_REPLY_CHARS, ROLES, _unique_object
 
 
 ASSET_ROOT = Path(__file__).resolve().parents[2] / 'tools' / 'realtime_spectator'
 WEB_FILES = {'index.html', 'app.js', 'manual.js', 'presentation.js', 'scene.js', 'style.css'}
-ART_FILES = {
-    'room-background.png', 'floor.png', 'bridge.png', 'motor-console.png',
-    'memory-shard.png', 'energy-cell.png', 'exit-open.png', 'exit-closed.png',
-    'animations/manifest.json',
-    *(f'{role.lower()}-idle.png' for role in ROLES),
-    *(f'animations/sheets/{role.lower()}-{pose}.png'
-      for role in ROLES for pose in ('idle', 'walk', 'jump')),
-}
+ART_FILES = RUNTIME_ART_FILES | {'animations/manifest.json', *(f'{role.lower()}-idle.png' for role in ROLES)}
 MEDIA_TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript',
                '.css': 'text/css', '.png': 'image/png', '.json': 'application/json'}
 PUBLIC_STATUS_FIELDS = ('mode', 'room_version', 'status', 'run_id', 'window_ticks', 'action_points')
@@ -222,18 +216,21 @@ class SpectatorHandler(BaseHTTPRequestHandler):
             self._send(204, b'', 'image/x-icon')
             return
         route = self.path[1:] if self.path.startswith('/') else ''
+        directory = ASSET_ROOT
         if self.path == '/':
             relative = 'web/index.html'
         elif route in WEB_FILES:
             relative = 'web/' + route
+        elif route.startswith('art/') and route[4:] in RUNTIME_ART_FILES:
+            directory, relative = RUNTIME_ART, route[4:]
         elif route.startswith('art/') and route[4:] in ART_FILES:
             relative = route
         else:
             self._error(404, 'Not found.')
             return
         try:
-            target = (ASSET_ROOT / relative).resolve(strict=True)
-            if not target.is_relative_to(ASSET_ROOT.resolve()) or not target.is_file():
+            target = (directory / relative).resolve(strict=True)
+            if not target.is_relative_to(directory.resolve()) or not target.is_file():
                 raise FileNotFoundError
             body = target.read_bytes()
         except (OSError, ValueError, RuntimeError):

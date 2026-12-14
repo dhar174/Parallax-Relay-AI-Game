@@ -7,6 +7,8 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from parallax_relay.illustration import ART as RUNTIME_ART
+
 
 ART = Path(__file__).resolve().parents[1] / "tools" / "realtime_spectator" / "art"
 ANIMATIONS = ART / "animations"
@@ -25,7 +27,7 @@ class RealtimeArtTests(unittest.TestCase):
         self.assertEqual(set(self.clips), expected)
         self.assertEqual(len(self.manifest["animations"]), len(expected))
         for (_, action), clip in self.clips.items():
-            with self.subTest(sheet=clip["sheet"]), Image.open(ANIMATIONS / clip["sheet"]) as sheet:
+            with self.subTest(sheet=clip["sheet"]), Image.open(RUNTIME_ART / "animations" / clip["sheet"]) as sheet:
                 count = {"idle": 4, "walk": 6, "jump": 4}[action]
                 self.assertEqual((sheet.format, sheet.mode, sheet.size), ("PNG", "RGBA", (256 * count, 256)))
                 self.assertEqual((clip["frame_count"], len(clip["frames"])), (count, count))

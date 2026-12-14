@@ -32,7 +32,7 @@ SHARD = '#b049aa'
 CELL = '#187e75'
 CONSOLE = '#80511f'
 HEAT = ('#e6bf6e', '#d08b48', '#bf6739', '#a44330', '#7e282c')
-ART = Path(__file__).resolve().parents[1] / 'tools' / 'realtime_spectator' / 'art'
+ART = Path(__file__).with_name('art')
 # Crop and sprite anchor measurements from the spectator's scene.js.
 CROPS = {
     'floor': (300, 199, 1573, 318), 'bridge': (299, 197, 1575, 358),
@@ -87,15 +87,21 @@ def _atlas(role, action):
     return ART / 'animations' / 'sheets' / f'{role.lower()}-{action}.png'
 
 
+_RUNTIME_ART_PATHS = (
+    'room-background.png', *(f'{name}.png' for name in CROPS),
+    *(_atlas(role, action).relative_to(ART).as_posix()
+      for role in ROLES for action in ('idle', 'walk', 'jump')),
+)
+RUNTIME_ART_FILES = frozenset(_RUNTIME_ART_PATHS)
+
+
 @lru_cache(maxsize=1)
 def art_digest():
     """Fail before play if any required artwork is missing, and bind its version."""
-    files = [ART / 'room-background.png', *(ART / f'{p}.png' for p in CROPS),
-             *(_atlas(role, action) for role in ROLES for action in ('idle', 'walk', 'jump'))]
     digest = hashlib.sha256()
-    for path in files:
-        digest.update(path.relative_to(ART).as_posix().encode())
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    for name in _RUNTIME_ART_PATHS:
+        digest.update(name.encode())
+        digest.update(hashlib.sha256((ART / name).read_bytes()).digest())
     return digest.hexdigest()
 
 

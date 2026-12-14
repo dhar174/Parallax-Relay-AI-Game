@@ -95,9 +95,11 @@ class RealtimeSessionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(session.feed_description(role, 3), airborne)
                 with Image.open(BytesIO(session.illustrated_feed(role, 1))) as locked, \
                      Image.open(BytesIO(session.illustrated_feed(role, 2))) as unlocked:
-                    box = ImageChops.difference(locked, unlocked).getbbox()
+                    # Ignore the header, where the sampled window number also changed.
+                    scene = (0, 36, locked.width, locked.height)
+                    box = ImageChops.difference(locked.crop(scene), unlocked.crop(scene)).getbbox()
                     self.assertIsNotNone(box)
-                    self.assertTrue(735 <= box[0] < box[2] <= 815 and 83 <= box[1] < box[3] <= 170)
+                    self.assertTrue(735 <= box[0] < box[2] <= 815 and 47 <= box[1] < box[3] <= 134)
 
     def test_live_session_requires_matching_named_limits_before_opening_its_run(self):
         profile = load_profile('dev-bridge-live-v1')

@@ -12,6 +12,8 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ART = Path(__file__).resolve().parent / "art"
 ANIMATIONS = ART / "animations"
+ROOT = ART.parents[2]
+RUNTIME_ANIMATIONS = ROOT / "parallax_relay/art/animations"
 CELL = 256
 PIVOT = (128, 239)
 ROLES = ("spectra", "pyra", "flux")
@@ -53,6 +55,8 @@ def files_agree(path, payload):
     old = path.read_bytes()
     if old == payload:
         return True
+    if path.suffix == ".json":
+        return old.replace(b"\r\n", b"\n") == payload
     # Preserve upstream encodings when every decoded RGBA pixel agrees.
     if path.suffix == ".png":
         with Image.open(BytesIO(payload)) as expected, Image.open(BytesIO(old)) as actual:
@@ -65,7 +69,7 @@ def output(path, payload, check):
     if files_agree(path, payload):
         return
     if check:
-        raise ValueError(f"Missing or stale asset: {path.relative_to(ART)}")
+        raise ValueError(f"Missing or stale asset: {path.relative_to(ROOT)}")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(payload)
     if path.read_bytes() != payload:
@@ -292,7 +296,7 @@ def pack(check=False):
                 sole_offsets.append(sole_band_top + boot_box[3] - PIVOT[1])
                 sheet.paste(frame, (CELL * index, 0))
             sheet_path = f"sheets/{clip_name}.png"
-            output(ANIMATIONS / sheet_path, encoded(sheet, "PNG"), check)
+            output(RUNTIME_ANIMATIONS / sheet_path, encoded(sheet, "PNG"), check)
             gif_path = f"previews/{clip_name}.gif"
             output(ANIMATIONS / gif_path, gif(frames, PREVIEW_DELAYS[action]), check)
             raw_path = ANIMATIONS / clip["raw"]

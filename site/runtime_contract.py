@@ -48,11 +48,15 @@ def runtime_fingerprint(root: Path) -> str:
         path for path in (root / "parallax_relay").rglob("*")
         if path.is_file() and path.suffix in {".py", ".html"}
     )
+    files.extend((root / "parallax_relay" / "art").rglob("*.png"))
     digest = hashlib.sha256()
     for path in sorted(files):
         digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
         if path.is_file():
-            digest.update(b"present\0" + hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).digest())
+            content = path.read_bytes()
+            if path.suffix != ".png":
+                content = content.replace(b"\r\n", b"\n")
+            digest.update(b"present\0" + hashlib.sha256(content).digest())
         else:
             digest.update(b"missing\0")
     return digest.hexdigest()

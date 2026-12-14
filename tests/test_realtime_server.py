@@ -186,7 +186,8 @@ class SpectatorTransportTests(unittest.TestCase):
         (assets / 'web' / 'app.js').write_bytes(b'export {};')
         (assets / 'art' / 'bridge.png').write_bytes(b'bridge')
         (assets / 'art' / 'private.jsonl').write_bytes(b'private')
-        with patch.object(transport, 'ASSET_ROOT', assets):
+        with (patch.object(transport, 'ASSET_ROOT', assets),
+              patch.object(transport, 'RUNTIME_ART', assets / 'art')):
             code, headers, body = self.exchange('GET', '/', self.host)
             self.assertEqual((code, body), (200, b'<title>Room</title>'))
             self.assertEqual(headers['X-Frame-Options'], 'DENY')
