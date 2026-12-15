@@ -48,6 +48,14 @@ whole process environment into Git children. This is a privacy boundary, not a
 sandbox or an audit of Git configuration files. Schedule construction counts exposure;
 its temporary UUIDs are discarded, and no trial allocation or launch is recorded.
 
+When preparation fails, inspect stderr. A Python memory allocation failure
+returns exit code 1. Other handled failures return 2 and distinguish a destination
+collision, an operating system error, a source or environment mismatch, another
+receipt mismatch, or a validation failure. For a mismatch, check whether the
+checkout or Python environment changed between generation and verification.
+For memory pressure, let competing jobs finish before repeating preparation
+in a fresh directory. Treat any partial bundle as unverified.
+
 `qualification.json` is explicitly a **protocol-2 diagnostic** with only Split Span,
 no baseline policies, all five conditions, one repetition, two turns, 36 maximum
 calls per match and two attempts. Pilot and confirmatory candidates use all three

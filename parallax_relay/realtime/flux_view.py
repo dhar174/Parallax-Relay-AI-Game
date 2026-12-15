@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from ..protocol import ROLES
 from ..render import DX, H, W, px
 from . import physics
-from .sensor_art import draw_exit_lamp, exit_lamp_bounds, place_tags, robot_mask
+from .sensor_art import Field, draw_exit_lamp, exit_lamp_bounds, place_tags, robot_mask
 
 
 _LEFT = 207
@@ -36,8 +36,8 @@ class CircuitSample:
     exit_unlocked: bool
 
 
-@lru_cache(maxsize=2)
-def _scenery(powered: bool) -> Image.Image:
+@lru_cache(maxsize=16)
+def _scenery(powered: bool, surfaces=(), exits=(), roots=()) -> Image.Image:
     rng = random.Random(602)
     field = Image.frombytes('L', (18, 8), bytes(rng.randrange(255) for _ in range(144)))
     field = field.resize((W, H), Image.Resampling.BICUBIC).filter(ImageFilter.GaussianBlur(17))
@@ -47,6 +47,7 @@ def _scenery(powered: bool) -> Image.Image:
     banks = [(px(-.5), _START, _LEFT), (_END, px(12.5), _FAR)]
     if powered:
         banks.append((_START, _END, _LEFT))
+    banks = surfaces or banks
     for left, right, y in banks:
         draw.polygon([(left, y), (right, y), (right - 4, y + 40), (right - 10, H),
                       (left + 8, H)], fill='#152332')
@@ -55,14 +56,18 @@ def _scenery(powered: bool) -> Image.Image:
         for depth in (y + 28, y + 48):
             draw.polygon([(left + 6, depth), (right - 7, depth + 4),
                           (right - 13, depth + 10), (left + 9, depth + 8)], fill='#2b3c4a')
-    draw.rounded_rectangle((_EXIT - 14, _FAR - 58, _EXIT + 14, _FAR + 5), radius=7, fill='#344653')
-    draw.rounded_rectangle((_EXIT - 9, _FAR - 50, _EXIT + 8, _FAR), radius=4, fill='#1b2936')
-    draw.rounded_rectangle((_ROOT - 10, _LEFT - 24, _ROOT + 11, _LEFT + 2), radius=5, fill='#3b4a58')
+    for x, y in exits or ((_EXIT, _FAR),):
+        draw.rounded_rectangle((x - 14, y - 58, x + 14, y + 5), radius=7, fill='#344653')
+        draw.rounded_rectangle((x - 9, y - 50, x + 8, y), radius=4, fill='#1b2936')
+    for x in roots or (_ROOT,):
+        draw.rounded_rectangle((x - 10, _LEFT - 24, x + 11, _LEFT + 2), radius=5, fill='#3b4a58')
     blurred = relief.filter(ImageFilter.GaussianBlur(6))
     world.paste(blurred, (0, 0), blurred)
     draw = ImageDraw.Draw(world)
     for left, right, y in banks:
         draw.line((left, y, right, y), fill='#526575', width=2)
+    if surfaces:
+        return world
     draw.line((_END, _FAR, _END, _LEFT if powered else _FAR + 19), fill='#4b6070')
     if not powered:
         draw.line((_START, _LEFT, _START, _LEFT + 17), fill='#4b6070')
@@ -90,7 +95,7 @@ def _draw_bodies(image: Image.Image, feet):
             ImageDraw.Draw(image).line((x - 8, y + 4, x + 8, y + 4), '#668092', 2)
 
 
-def _signature_positions(feet, sample: CircuitSample):
+def _signature_positions(feet, sample: CircuitSample, cell_x=_CELL):
     groups = defaultdict(list)
     for role, x, y in feet:
         groups[x, round(y)].append(role)
@@ -102,7 +107,7 @@ def _signature_positions(feet, sample: CircuitSample):
             (_END - 7, _FAR - 1, _END + 7, _PATH_Y),
         ])
     if not sample.cell_recovered:
-        occupied.append((_CELL - 8, _CELL_Y - 16, _CELL + 8, _CELL_Y + 13))
+        occupied.append((cell_x - 8, _CELL_Y - 16, cell_x + 8, _CELL_Y + 13))
 
     preferred = []
     for (x, y), roles in groups.items():
@@ -132,37 +137,37 @@ def _draw_signatures(image: Image.Image, positions):
         draw.text((x, y + 1), role[0], font=font, fill=_INK, anchor='mm')
 
 
-def _draw_power(image: Image.Image, sample: CircuitSample):
-    root, cy = _ROOT, _SOURCE_Y
-    cell_x, cell_y = _CELL, _CELL_Y
-    path = [(root, cy), (root, _PATH_Y), (_END, _PATH_Y), (_END, _FAR + 1)]
+def _draw_power(image, powered, cells, root=_ROOT, start=_START, end=_END, far=_FAR):
+    cy = _SOURCE_Y
+    step = 1 if end > root else -1
+    path = [(root, cy), (root, _PATH_Y), (end, _PATH_Y), (end, far + 1)]
     glow = Image.new('RGBA', image.size)
     draw = ImageDraw.Draw(glow)
-    if sample.powered:
+    if powered:
         draw.line(path, fill='#48ffe0', width=15, joint='curve')
         draw.ellipse((root - 12, cy - 12, root + 12, cy + 12), fill='#48ffe0')
-    if not sample.cell_recovered:
+    for cell_x, cell_y in cells:
         draw.rounded_rectangle((cell_x - 11, cell_y - 15, cell_x + 11, cell_y + 15),
                                radius=4, fill='#48ffe0')
     glow = glow.filter(ImageFilter.GaussianBlur(10))
     image.paste(glow, (0, 0), glow)
     draw = ImageDraw.Draw(image)
-    if sample.powered:
+    if powered:
         for color, width in (('#133f41', 15), ('#24ae96', 10), (_MINT, 7), (_CORE, 2)):
             draw.line(path, fill=color, width=width, joint='curve')
         draw.ellipse((root - 10, cy - 10, root + 10, cy + 10), fill='#152932', outline=_MINT, width=2)
         draw.polygon([(root + 1, cy - 7), (root - 5, cy + 1), (root - 1, cy + 1), (root - 2, cy + 7),
                       (root + 5, cy - 2), (root + 1, cy - 2)], fill=_CORE)
-        for x in range(_START + 30, _END - 14, 36):
-            draw.line([(x - 6, _PATH_Y - 5), (x + 1, _PATH_Y), (x - 6, _PATH_Y + 5)],
+        for x in range(start + 30 * step, end - 14 * step, 36 * step):
+            draw.line([(x - 6 * step, _PATH_Y - 5), (x + step, _PATH_Y), (x - 6 * step, _PATH_Y + 5)],
                       fill='#13383c', width=5)
-            draw.line([(x - 4, _PATH_Y - 5), (x + 3, _PATH_Y), (x - 4, _PATH_Y + 5)],
+            draw.line([(x - 4 * step, _PATH_Y - 5), (x + 3 * step, _PATH_Y), (x - 4 * step, _PATH_Y + 5)],
                       fill=_CORE, width=2)
-        draw.rectangle((_END - 3, _FAR - 1, _END + 4, _FAR + 4), fill=_CORE)
+        draw.rectangle((end - 3, far - 1, end + 4, far + 4), fill=_CORE)
     else:
         draw.ellipse((root - 7, cy - 7, root + 7, cy + 7), outline='#758b9a')
         draw.line((root - 3, cy + 3, root + 3, cy + 3), fill='#677e8e')
-    if not sample.cell_recovered:
+    for cell_x, cell_y in cells:
         draw.rounded_rectangle((cell_x - 8, cell_y - 13, cell_x + 8, cell_y + 13),
                                radius=4, fill='#1c433f', outline=_CORE, width=2)
         draw.rectangle((cell_x - 3, cell_y - 16, cell_x + 3, cell_y - 13), fill=_CORE)
@@ -171,13 +176,66 @@ def _draw_power(image: Image.Image, sample: CircuitSample):
 
 
 @lru_cache(maxsize=32)
-def render_circuit_relief(sample: CircuitSample) -> bytes:
+def render_circuit_relief(sample: CircuitSample, feet=None, cell_x=_CELL) -> bytes:
     image = _scenery(sample.powered).copy()
-    feet = tuple(_robot_feet(sample))
+    feet = feet or tuple(_robot_feet(sample))
     _draw_bodies(image, feet)
-    _draw_signatures(image, tuple(_signature_positions(feet, sample)))
-    _draw_power(image, sample)
+    _draw_signatures(image, tuple(_signature_positions(feet, sample, cell_x)))
+    _draw_power(image, sample.powered, () if sample.cell_recovered else ((cell_x, _CELL_Y),))
     draw_exit_lamp(image, _FAR, sample.exit_unlocked)
     buffer = BytesIO()
     image.save(buffer, format='PNG')
     return buffer.getvalue()
+
+
+@dataclass(frozen=True)
+class Circuit:
+    motor: int
+    near: int
+    far: int
+    height: int
+    powered: bool
+    closed: bool | None = None
+
+
+def _draw_status(draw, circuit, column):
+    x = circuit.motor
+    connected = circuit.powered if circuit.closed is None else circuit.closed
+    if circuit.closed is None:
+        label = 'ON' if circuit.powered else 'OFF'
+    else:
+        label = 'CLOSED' if connected else 'OPEN'
+    color = _MINT if connected else _RIM
+    draw.text((x, 32), f'MOTOR {column}', fill=_INK, anchor='mm', font_size=14)
+    draw.rounded_rectangle((x - 44, 47, x + 44, 72), radius=8, outline=color, width=2, fill='#122431')
+    draw.text((x, 60), label, anchor='mm', fill=color, font_size=16)
+    if circuit.closed:
+        draw.text((x, 87), 'POWERED' if circuit.powered else 'UNPOWERED',
+                  anchor='mm', fill=_MINT, font_size=12)
+    if circuit.powered:
+        return
+    # The dashed wire indicates the controlled span. Only energized wires have arrows.
+    step = 1 if circuit.far > x else -1
+    for pos in range(x, circuit.far, 12 * step):
+        stop = pos + step * min(6, abs(circuit.far - pos))
+        draw.line((pos, _PATH_Y, stop, _PATH_Y), fill=color, width=2)
+
+
+@lru_cache(maxsize=64)
+def render_circuits(field: Field, circuits: tuple[Circuit, ...], cells: tuple[tuple[int, int], ...]) -> bytes:
+    """Draw the projected wires and still-visible cells for a catalog or two-route room."""
+    image = _scenery(False, field.surfaces, tuple((x, y) for x, y, _ in field.exits),
+                     tuple(c.motor for c in circuits)).copy()
+    _draw_bodies(image, field.feet)
+    blocked = field.blocked() + [(x - 10, y - 18, x + 10, y + 15) for x, y in cells]
+    for c in circuits:
+        blocked.extend([(c.motor - 46, 20, c.motor + 46, 96),
+                        (c.motor - 12, _SOURCE_Y - 12, c.motor + 12, _SOURCE_Y + 12),
+                        (min(c.motor, c.far) - 7, _PATH_Y - 7, max(c.motor, c.far) + 7, _PATH_Y + 7),
+                        (c.far - 7, c.height - 2, c.far + 7, _PATH_Y)])
+    preferred = [(role, (x, y), (x, y - 12)) for role, x, y in field.feet]
+    _draw_signatures(image, tuple(place_tags(preferred, blocked, _TAG_SIZE)))
+    for i, c in enumerate(circuits):
+        _draw_status(ImageDraw.Draw(image), c, field.columns.index(c.motor))
+        _draw_power(image, c.powered, cells if i == 0 else (), c.motor, c.near, c.far, c.height)
+    return field.finish(image, thermal=False)

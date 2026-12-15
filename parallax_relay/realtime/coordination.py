@@ -12,6 +12,7 @@ from ..budget import Budget, BudgetExceeded
 from ..money import json_fields
 from ..protocol import ModelReply, ROLES, ReplyValidationError
 from ..providers import ProviderError
+from .discussion import Discussion, routine_actions
 from .wire import ActionPlanError, PlanRejection, make_request, parse
 
 
@@ -48,11 +49,16 @@ class Coordinator:
     """
 
     def __init__(self, agents, settings, rates, emit, *, clock=time.monotonic,
-                 sleep=asyncio.sleep, phases=FULL_PHASES, run_id=None):
+                 sleep=asyncio.sleep, phases=FULL_PHASES, run_id=None, discussion=None, compact=False):
         if set(agents) != set(ROLES):
             raise ValueError('Coordinator requires the three active roles')
         if tuple(phases) not in (FULL_PHASES, REDUCED_PHASES):
             raise ValueError('Unknown real-time phase schedule')
+        if discussion is not None and tuple(phases) != REDUCED_PHASES:
+            raise ValueError('Discussion trials require a single broadcast')
+        self.discussion = Discussion(discussion) if discussion is not None else None
+        self.compact = compact
+        self._public_votes = ()
         self.agents = dict(agents)
         self.settings = settings
         self.budget = Budget(settings, rates)
@@ -104,7 +110,11 @@ class Coordinator:
         if reply.status != 'ok':
             return _Outcome('incomplete', retryable=True)
         try:
-            value = parse(reply.text, request.phase, window, request.request_id, self.settings)
+            value = parse(reply.text, request.phase, window, request.request_id, self.settings,
+                          experiment=request.experiment)
+            if request.routine_exit is not None and not routine_actions(
+                    value['actions'], request.observation.hud['self']['x'], request.routine_exit):
+                return _Outcome('invalid_routine_action')
         except ActionPlanError as exc:
             return _Outcome(str(exc), plan_rejection=exc.diagnostic)
         except ReplyValidationError as exc:
@@ -239,9 +249,17 @@ class Coordinator:
                 observations[role], phase, messages, self.histories[role], self.notes[role],
                 window, uuid4().hex, self.settings,
                 previous_commit_rejection=self._previous_commit_rejections.get(role),
+                experiment=self.discussion is not None, compact=self.compact,
+                routine_exit=self.discussion.previous.exit_x if self.discussion and self.discussion.skipped else None,
+                public_votes=self._public_votes if phase == 'commit' else (),
             ) for role in ROLES
         }
         try:
+            if self.discussion:
+                for role, request in requests.items():
+                    self._emit('request_size', window=window, phase=phase, role=role,
+                               prompt_bytes=len(request.prompt_text().encode()),
+                               png_bytes=len(request.observation.image_png))
             tickets = self.budget.reserve_phase(requests)
         except BudgetExceeded as exc:
             raise CoordinationStop(exc.reason) from None
@@ -318,7 +336,7 @@ class Coordinator:
                         raise
         return outcomes
 
-    async def coordinate(self, observations, window, deadline):
+    async def coordinate(self, observations, window, deadline, *, travel=None):
         """Return the sealed team programs and public speech. No world ticks occur here."""
         if self._stopped:
             raise CoordinationStop(self._stopped)
@@ -337,8 +355,22 @@ class Coordinator:
         self.dispositions = {}
         messages = []
         try:
-            for phase in self.phases:
+            phases = self.phases
+            if self.discussion:
+                reason = self.discussion.decide(window, travel)
+                if self.discussion.skipped:
+                    phases = ('commit',)
+                self._emit('discussion', window=window, sample_tick=sample_ticks[0],
+                           policy=self.discussion.policy, reason=reason, skipped=self.discussion.skipped)
+            for phase in phases:
                 outcomes = await self._phase(observations, window, sample_ticks[0], phase, messages, deadline)
+                if self.discussion:
+                    self.discussion.failed |= any(result.status != 'ok' for result in outcomes.values())
+                    if phase == 'broadcast':
+                        votes = {r: outcomes[r].value['vote'] for r in ROLES if outcomes[r].value is not None}
+                        self.discussion.votes = votes
+                        self._public_votes = tuple(votes.items())
+                        self._emit('votes', window=window, votes=votes)
             if self.clock() >= deadline:
                 raise CoordinationStop('time_limit')
             self._previous_commit_rejections = {

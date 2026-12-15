@@ -1,4 +1,4 @@
-"""Render an illustrated player view from public geometry and role-local marks."""
+"""Shared illustration assets and the optical player renderer."""
 
 from dataclasses import dataclass
 from functools import lru_cache
@@ -17,25 +17,20 @@ FLOOR = 196
 LANDMARK_ROW = 248
 DECK_ROW = 263
 SCENE_BOTTOM = 217
-CIRCUIT_ROW = 275
 POSITION_ROW = 225
-FORMAT = 'illustrated-platform-v1'
+FORMAT = 'illustrated-platform-v2'
 SENSOR_FORMATS = {
     'SPECTRA': 'illustrated-optical-v1',
-    'PYRA': 'illustrated-thermal-v1',
-    'FLUX': 'illustrated-circuit-v1',
+    'PYRA': 'illustrated-thermal-bloom-v2',
+    'FLUX': 'illustrated-circuit-relief-v2',
 }
 SENSOR_NAMES = dict(zip(ROLES, ('Optical', 'Thermal Bloom', 'Circuit Relief')))
 ROLE_COLORS = {'SPECTRA': '#31547b', 'PYRA': '#86411c', 'FLUX': '#006557'}
 FLUX_POSITION = (0, 101, 87)
-CLOSED = '#137e68'
-OPEN = '#677078'
 EXIT = '#52458e'
 DECK = '#375779'
 SHARD = '#b049aa'
-CELL = '#187e75'
 CONSOLE = '#80511f'
-HEAT = ('#e6bf6e', '#d08b48', '#bf6739', '#a44330', '#7e282c')
 ART = Path(__file__).with_name('art')
 # Crop and sprite anchor measurements from the spectator's scene.js.
 CROPS = {
@@ -84,7 +79,6 @@ class Mark:
     color: str
     prop: str | None = None
     row: int = LANDMARK_ROW
-    heat: int | None = None
 
 
 def _atlas(role, action):
@@ -244,16 +238,16 @@ def _actor_labels(image, viewport, actors, tick, viewer):
     return tuple(role for role in ROLES if role in below)
 
 
-def render_player_view(role, window, tick, viewport, *, banks, decks, actors, marks, traces=(), turn_based=False):
+def render_player_view(role, window, tick, viewport, *, banks, decks, actors, marks, turn_based=False):
     return _render(role, window, tick, viewport, tuple(banks), tuple(decks), tuple(actors), tuple(marks),
-                   tuple(traces), turn_based)
+                   turn_based)
 
 
 @lru_cache(maxsize=96)
-def _render(role, window, tick, viewport, banks, decks, actors, marks, traces, turn_based):
+def _render(role, window, tick, viewport, banks, decks, actors, marks, turn_based):
     """Compose only data already projected for this role, with no world-state access."""
-    if role not in SENSOR_FORMATS or tuple(actor.role for actor in actors) != ROLES or not banks:
-        raise ValueError('A player scene needs public terrain and all three robot poses')
+    if role != 'SPECTRA' or tuple(actor.role for actor in actors) != ROLES or not banks:
+        raise ValueError('Optical view requires SPECTRA, public terrain and all three robot poses')
     image = Image.new('RGBA', SIZE, '#ede6d2')
     image.alpha_composite(_background())
     for bank in banks:
@@ -267,19 +261,6 @@ def _render(role, window, tick, viewport, banks, decks, actors, marks, traces, t
             width, height = (max(1, round(v * tile)) for v in PROPS[mark.prop])
             image.alpha_composite(_piece(mark.prop, width, height),
                                   (viewport.x(mark.x) - width // 2, viewport.y(mark.y) - height))
-        if mark.heat is not None:
-            x, y = viewport.x(mark.x), viewport.y(mark.y)
-            radius = max(8, round(tile * (.24 + mark.heat * .055)))
-            ImageDraw.Draw(image).ellipse((x - radius, y - radius - tile * .35,
-                                           x + radius, y + radius - tile * .35),
-                                          outline=mark.color, width=3)
-    for start, end, color in traces:
-        a, b = viewport.x(start), viewport.x(end)
-        y = viewport.y(0) + 13
-        draw = ImageDraw.Draw(image)
-        draw.line((a, y - 9, a, y, b, y), fill='#fff1c7', width=6)
-        draw.line((a, y - 9, a, y, b, y), fill=color, width=3)
-        draw.ellipse((b - 3, y - 3, b + 3, y + 3), fill=color)
 
     below = _actor_labels(image, viewport, actors, tick, role)
 

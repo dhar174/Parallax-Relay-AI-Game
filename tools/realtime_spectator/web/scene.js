@@ -492,7 +492,8 @@ export class Scene {
     const facing = robot.facing < 0 ? -1 : 1;
     const art = actor.art.style;
     art.width = size + 'px'; art.height = size + 'px';
-    art.left = -size / 2 + 'px'; art.top = -size * 239 / 256 + 'px';
+    const frameTop = -size * 239 / 256;
+    art.left = -size / 2 + 'px'; art.top = frameTop + 'px';
     art.transform = 'scaleX(' + facing + ')';
     if (atlas) {
       const key = selected ? action : 'idle';
@@ -512,7 +513,7 @@ export class Scene {
         art.backgroundPosition = (size / 2 - px * scale) + 'px ' + (size * 239 / 256 - py * scale) + 'px';
       }
     }
-    return {role, x: footX, y: footY - size * .87};
+    return {role, x: footX, y: footY - size * .87, size, frameTop: footY + frameTop};
   }
 
   syncSpeechDock() {
@@ -553,12 +554,19 @@ export class Scene {
   }
 
   placeOverlayBubbles(heads, view) {
+    // Reserve the sprite frames even when all three robots share a landing spot.
+    const frames = heads.filter(h => !h.side).map(({x, frameTop, size}) => ({
+      left: x - size / 2, right: x + size / 2,
+      top: frameTop, bottom: frameTop + size,
+    }));
     const boxes = [];
     const speaker = heads.find(head => head.role === this.activeSpeech?.role);
     const labels = heads.filter(head => head !== speaker && !head.side).sort((a, b) => a.x - b.x);
     for (const head of speaker ? [speaker, ...labels] : labels) {
       const {bubble} = head.actor;
-      const box = bubbleBox(head, bubble.offsetWidth, bubble.offsetHeight, view, boxes);
+      const width = bubble.offsetWidth, height = bubble.offsetHeight;
+      const box = bubbleBox(head, width, height, view, [...frames, ...boxes])
+        ?? bubbleBox(head, width, height, view, boxes);
       if (box) { boxes.push(box); this.drawBubble(head, box); }
       else head.actor.bubble.hidden = true;
     }

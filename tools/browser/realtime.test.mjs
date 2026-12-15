@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { root, python, results } from './helpers.mjs';
+import { root, python, results, runPython } from './helpers.mjs';
 
 process.env.PLAYWRIGHT_BROWSERS_PATH = '0';
 const { chromium } = await import('playwright');
@@ -12,8 +14,8 @@ let browser;
 before(async () => { await mkdir(output, {recursive: true}); browser = await chromium.launch({headless: true}); });
 after(async () => { if (browser) await browser.close(); });
 
-async function server(t, mode) {
-  const child = spawn(python, ['-m', 'parallax_relay.realtime', '--offline', mode, '--spectate'],
+async function server(t, mode, ...options) {
+  const child = spawn(python, ['-m', 'parallax_relay.realtime', '--offline', mode, '--spectate', ...options],
     {cwd: root, stdio: ['ignore', 'pipe', 'pipe']});
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
@@ -98,6 +100,7 @@ test('two-route spectator shows the public callout, the powered route and extrac
   const page = await pageFor(t, origin, {width: 1280, height: 800});
   await page.locator('#scene-heading').filter({hasText: 'Two-route development room'}).waitFor();
   assert.equal(await page.locator('#bridge').textContent(), 'Both retracted');
+  assert.equal(await page.locator('#pacing').isVisible(), false);
   await page.locator('#start').click();
   await page.locator('#transcript article[data-role=FLUX]').filter({hasText: 'Take the right route'}).first().waitFor();
   await screenshot(page, 'two-route-callout');
@@ -115,6 +118,94 @@ test('two-route spectator shows the public callout, the powered route and extrac
   assert.match(await feed.getAttribute('alt'), /The right circuit is closed/);
   assert.equal(await feed.evaluate(async image => { await image.decode(); return image.naturalWidth; }), 850);
   await screenshot(page, 'two-route-circuit-mobile');
+});
+
+test('adaptive windows update the illustrated spectator and all three feeds', {timeout: 60000}, async t => {
+  const origin = await server(t, 'two-route', '--adaptive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('#pacing:visible').filter({hasText: 'Up to 120 ticks'}).waitFor();
+  await page.locator('#start').click();
+  await page.locator('#bridge').filter({hasText: 'Right powered'}).waitFor();
+  await page.locator('#stage-viewport').screenshot({path: join(output, 'adaptive-motor-stage.png')});
+  await page.waitForFunction(() => Number(document.querySelector('#tick').textContent) >= 93);
+  await page.locator('#stage-viewport').screenshot({path: join(output, 'adaptive-jump-stage.png')});
+  await page.waitForFunction(() => Number(document.querySelector('#tick').textContent) >= 114);
+  await page.locator('#stage-viewport').screenshot({path: join(output, 'adaptive-landing-stage.png')});
+  await page.locator('#result:visible').filter({hasText: 'Checkpoint complete'}).waitFor();
+  const rows = await events(page);
+  assert.deepEqual(rows.filter(e => e.kind === 'checkpoint').map(e => [e.action_ticks, e.finish]),
+    [[22, 'settled'], [7, 'settled'], [54, 'settled'], [46, 'victory']]);
+  assert.deepEqual(rows.filter(e => e.kind === 'window_started').map(e => e.sample_tick), [0, 22, 29, 83]);
+  assert.equal(rows.filter(e => e.event_kind === 'landing').length, 3);
+  assert.equal(await page.locator('#tick').textContent(), '129');
+  assert.equal(await page.locator('#ticks-saved').textContent(), '277 idle ticks skipped');
+  await page.screenshot({path: join(output, 'adaptive-finish.png')});
+  const overlap = await page.evaluate(() => {
+    const robots = [...document.querySelectorAll('.robot-art')].map(el => el.getBoundingClientRect());
+    return [...document.querySelectorAll('.bubble:not([hidden])')].some(el => {
+      const box = el.getBoundingClientRect();
+      return robots.some(r => box.left < r.right && box.right > r.left && box.top < r.bottom && box.bottom > r.top);
+    });
+  });
+  assert.equal(overlap, false, 'Robot labels should leave the co-located team visible');
+  await page.reload();
+  await page.locator('#result:visible').waitFor();
+  assert.equal(await page.locator('#ticks-saved').textContent(), '277 idle ticks skipped');
+  for (const role of ['SPECTRA', 'PYRA', 'FLUX']) {
+    const response = page.waitForResponse(origin + 'api/feed/' + role + '/4');
+    await page.locator('#sensor-select').selectOption(role);
+    assert.equal((await response).status(), 200);
+    const img = page.locator('#sensor-image:visible');
+    await img.waitFor();
+    assert.match(await img.getAttribute('alt'), new RegExp(role + ' .*window 4'));
+    assert.deepEqual(await img.evaluate(async el => { await el.decode(); return [el.naturalWidth, el.naturalHeight]; }), [850, 295]);
+    const matches = await img.evaluate(async (el, role) => {
+      const status = await (await fetch('/api/status')).json();
+      const feed = await fetch('/api/feed/' + role + '/4', {
+        headers: {'X-Relay-Token': status.token, 'X-Relay-Run-ID': status.run_id}
+      });
+      if (!feed.ok) throw Error('Could not reload saved player input');
+      const expected = await createImageBitmap(await feed.blob());
+      const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+      ctx.canvas.width = expected.width;
+      ctx.canvas.height = expected.height;
+      function pixels(image) {
+        ctx.drawImage(image, 0, 0);
+        return ctx.getImageData(0, 0, expected.width, expected.height).data;
+      }
+      const received = pixels(expected), displayed = pixels(el);
+      return displayed.every((v, i) => v === received[i]);
+    }, role);
+    assert.ok(matches, role + ' displayed the received PNG pixel for pixel');
+    await page.locator('#sensor-view').screenshot({path: join(output, 'adaptive-input-' + role.toLowerCase() + '.png')});
+  }
+  await page.setViewportSize({width: 390, height: 844});
+  await screenshot(page, 'adaptive-mobile');
+  const prior = await page.locator('#run-id').textContent();
+  await page.locator('#start').click();
+  await page.locator('#pacing:visible').filter({hasText: 'Up to 120 ticks'}).waitFor();
+  assert.notEqual(await page.locator('#run-id').textContent(), prior);
+  assert.equal(await page.locator('#ticks-saved').textContent(), '');
+});
+
+test('adaptive Raised Span keeps its pacing through a fullscreen camera change', {timeout: 60000}, async t => {
+  const origin = await server(t, 'reactive', '--adaptive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('#pacing:visible').waitFor();
+  await page.locator('#start').click();
+  await page.locator('#window-summary').filter({hasText: 'settled'}).waitFor();
+  await page.locator('#stage-fullscreen').click();
+  await page.waitForFunction(() => document.fullscreenElement?.id === 'stage-shell');
+  await page.locator('#stage-camera').selectOption('PYRA');
+  await page.locator('[data-robot][data-authoritative-pose=ascent]').first().waitFor({state: 'attached'});
+  await page.screenshot({path: join(output, 'adaptive-follow.png')});
+  await page.getByRole('button', {name: 'Exit to dashboard'}).click();
+  await page.locator('#result:visible').filter({hasText: 'Checkpoint complete'}).waitFor({timeout: 25000});
+  const checkpoints = (await events(page)).filter(e => e.kind === 'checkpoint');
+  const skipped = checkpoints.filter(e => e.finish === 'settled').reduce((n, e) => n + 120 - e.action_ticks, 0);
+  assert.ok(skipped > 0);
+  assert.equal(await page.locator('#ticks-saved').textContent(), skipped + ' idle ticks skipped');
+  await page.screenshot({path: join(output, 'adaptive-span.png')});
 });
 
 test('same-tick consequences retain the authoritative pose and show contact cues', {timeout: 45000}, async t => {
@@ -860,3 +951,57 @@ for (const unavailable of [true, false]) {
     assert.equal(await camera.inputValue(), 'SPECTRA');
   });
 }
+
+test('routine walks alternate with regrouping on the illuminated exit bank', {timeout: 60000}, async t => {
+  const origin = await server(t, 'two-route', '--adaptive', '--discussion', 'public-state',
+    '--compact', '--travel-vote', 'neutral');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const summary = page.locator('#discussion-summary');
+  await page.locator('#start').click();
+  await page.locator('#result:visible').filter({hasText: 'Checkpoint complete'}).waitFor({timeout: 30000});
+  assert.match(await summary.textContent(), /3 discussions skipped/);
+  const rows = await events(page);
+  assert.deepEqual(rows.filter(e => e.kind === 'discussion' && e.skipped).map(e => e.window), [6, 8, 10]);
+  // Replay the real journal up to each barrier so even sub-frame phases are inspectable.
+  let through = 0;
+  await page.route('**/api/events?after=*', async route => {
+    const after = Number(new URL(route.request().url()).searchParams.get('after'));
+    await route.fulfill({json: {run_id: rows[0].run_id, cursor: through, has_more: false,
+      events: rows.filter(row => row.seq > after && row.seq <= through)}});
+  });
+  through = rows.find(e => e.kind === 'phase_open' && e.phase === 'broadcast').seq;
+  await page.reload();
+  await summary.filter({hasText: 'Team discussion'}).waitFor();
+  through = rows.find(e => e.window === 6 && e.kind === 'phase_open').seq;
+  await page.locator('#phase').filter({hasText: 'Deciding actions'}).waitFor();
+  await summary.filter({hasText: 'Routine movement'}).waitFor();
+  await page.screenshot({path: join(output, 'routine-walk.png')});
+  through = rows.find(e => e.window === 7 && e.kind === 'phase_open').seq;
+  await summary.filter({hasText: 'Regrouping'}).waitFor();
+  await page.screenshot({path: join(output, 'regroup.png')});
+  through = rows.at(-1).seq;
+  await summary.filter({hasText: '3 discussions skipped'}).waitFor();
+});
+
+test('catalog replay loads the exact player PNGs from offline provider requests', {timeout: 60000}, async t => {
+  const directory = await mkdtemp(join(output, 'catalog-'));
+  const inventory = JSON.parse(runPython(['tools/browser/make_sensor_fixtures.py', directory]));
+  assert.equal(Object.keys(inventory).length, 9);
+  const page = await browser.newPage({viewport: {width: 1220, height: 900}});
+  t.after(() => page.close());
+  for (const [room, hashes] of Object.entries(inventory)) {
+    const loaded = new Map();
+    const collect = response => loaded.set(response.url(), response);
+    page.on('response', collect);
+    await page.goto(pathToFileURL(join(directory, room, 'index.html')).href);
+    page.off('response', collect);
+    for (const role of ['SPECTRA', 'PYRA', 'FLUX']) {
+      const view = page.locator('#' + role);
+      assert.ok(await view.isVisible());
+      const src = await view.evaluate(async el => { await el.decode(); return el.currentSrc; });
+      const bytes = await loaded.get(src).body();
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), hashes[role], room + ' ' + role);
+    }
+    await page.locator('.sensors').screenshot({path: join(output, 'catalog-' + room + '.png')});
+  }
+});
