@@ -45,7 +45,7 @@ class Session:
                     or settings.communication_rounds != 1 or settings.window_ticks != 120
                     or settings.max_attempts != 1 or settings.action_points != 8 or settings.max_commands != 4):
                 raise ValueError('Discussion policies require offline adaptive single-broadcast physics')
-        elif comparison_arm is None and (compact or (trial and trial.travel_vote)):
+        elif comparison_arm is None and (compact or (trial and trial.extended_walk)):
             raise ValueError('Compact context and travel fixtures require a discussion policy')
         self.comparison_arm = comparison_arm
         self.discussion = discussion
@@ -122,6 +122,7 @@ class Session:
                 'missing_callout': trial.missing_callout, 'suppress_callout': trial.suppress_callout,
                 'follow_flux': trial.follow_flux, 'stop_flux_at_fork': trial.stop_flux_at_fork,
                 **({'travel_vote': trial.travel_vote} if trial.travel_vote else {}),
+                **({'travel_checkpoints': True} if trial.travel_checkpoints else {}),
             }
         elif self.two_route:
             room_details = {'two_route': initial_config, 'profile': profile.name}
@@ -328,7 +329,8 @@ class Session:
                     suppress_callout=self.trial.suppress_callout, paced=self.paced,
                     follow_flux=self.trial.follow_flux and role != 'FLUX',
                     stop_flux_at_fork=self.trial.stop_flux_at_fork and role == 'FLUX',
-                    **({'travel_vote': self.trial.travel_vote} if self.trial.travel_vote else {}))
+                    **({'travel_vote': self.trial.travel_vote} if self.trial.travel_vote else {}),
+                    **({'travel_checkpoints': True} if self.trial.travel_checkpoints else {}))
                 for role in ROLES
             }
         elif self.mode == 'test':
@@ -400,7 +402,9 @@ class Session:
         if self.two_route:
             return {role: two_route.observe(self.world, role, window,
                                             settings=self.settings if self.profile or self.discussion else None,
-                                            consequences=self._feedback[role]) for role in ROLES}
+                                            consequences=self._feedback[role],
+                                            travel_checkpoints=bool(self.trial and self.trial.travel_checkpoints))
+                    for role in ROLES}
         return {role: observe(self.world, role, window, self.settings, consequences=self._feedback[role])
                 for role in ROLES}
 

@@ -34,7 +34,10 @@ selected `thinking_level`. Other and older sources may omit the field.
 replay. `result.json` reports the final stop reason and completion state.
 
 Opt-in offline discussion recordings add `discussion` and `context` to the
-match and configuration, plus `travel_vote` on extended two-route fixtures.
+match and configuration, plus `travel_vote` or `travel_checkpoints` in the
+private configuration for extended Two Route fixtures. A checkpoint fixture
+journals PYRA's synthetic self-check in that role's observation and records
+the simulated FLUX timeout through ordinary attempt accounting.
 The configuration archives the experimental rules and schema. Spectator
 `discussion` events give the decision reason and skip flag. A `votes` event
 records the public batch after a broadcast. A skipped phase produces no

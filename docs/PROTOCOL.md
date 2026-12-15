@@ -55,7 +55,10 @@ or `regroup` for the next window, even if the message is empty. All votes
 are released together after the barrier. A commitment sees `public_votes`
 from that broadcast or the immediately preceding one for a routine walk.
 No permission carries across a skipped broadcast. A missing or failed slot
-requires another discussion.
+requires another discussion. The offline checkpoint fixture adds a synthetic
+thermal self-check to PYRA's own HUD and simulates a FLUX broadcast timeout.
+The scheduler sees the public vote and the incomplete round. The private
+self-check stays in PYRA's role context.
 
 Skipping requires two consecutive samples with the same open exit and
 unchanged public energy and coolant. Every shared actor must be idle with

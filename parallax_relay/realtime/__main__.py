@@ -167,8 +167,11 @@ def main(argv=None):
     parser.add_argument('--discussion', choices=POLICIES,
                         help='Compare offline adaptive discussion schedules with structured public votes.')
     parser.add_argument('--compact', action='store_true', help='Condense prior HUDs in discussion trials.')
-    parser.add_argument('--travel-vote', choices=VOTES,
+    travel = parser.add_mutually_exclusive_group()
+    travel.add_argument('--travel-vote', choices=VOTES,
                         help='Two-route extended walk fixture with this public PYRA vote.')
+    travel.add_argument('--travel-checkpoints', action='store_true', default=None,
+                        help='Two-route extended walk with a private regroup cue and missed broadcast.')
     parser.add_argument('--adaptive', action='store_true',
                         help='End offline action windows after six quiet ticks with all robots settled.')
     parser.add_argument('--windows', type=int, dest='max_windows')
@@ -197,14 +200,14 @@ def main(argv=None):
         parser.error('--comparison-arm requires --check or --live with the named Two Route profile')
     if args.discussion and (not args.adaptive or args.offline not in ('reactive', 'two-route')):
         parser.error('--discussion requires --adaptive with --offline reactive or two-route')
-    if (args.compact or args.travel_vote) and not args.discussion:
-        parser.error('--compact and --travel-vote require --discussion')
+    if (args.compact or args.travel_vote or args.travel_checkpoints) and not args.discussion:
+        parser.error('Compact history and travel fixtures require --discussion')
     if args.adaptive and (not args.offline or args.offline == 'baseline' or args.clock_mode == 'continue'):
         parser.error('--adaptive requires offline physics with a frozen discussion clock')
     if overrides and args.offline not in ('reactive', 'manual', 'test', 'two-route'):
         parser.error('Physics tuning flags require an offline physics run')
     trial_options = {key: getattr(args, key) for key in ('viable_route', 'first_callout_delay',
-                     'missing_callout', 'suppress_callout', 'follow_flux', 'stop_flux_at_fork', 'travel_vote')
+                     'missing_callout', 'suppress_callout', 'follow_flux', 'stop_flux_at_fork', 'travel_vote', 'travel_checkpoints')
                      if getattr(args, key) is not None}
     if args.profile == TWO_ROUTE_PROFILE:
         if not trial_options.pop('viable_route', None):
@@ -266,7 +269,7 @@ def main(argv=None):
         if args.offline == 'two-route':
             trial = Trial(**trial_options)
             defaults = Settings.offline('reactive').model_dump()
-            defaults['max_windows'] = 10 if args.travel_vote else 5
+            defaults['max_windows'] = 10 if trial.extended_walk else 5
         else:
             defaults = Settings.offline(args.offline).model_dump()
         if args.discussion:
