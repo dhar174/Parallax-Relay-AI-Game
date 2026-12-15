@@ -6,7 +6,10 @@ The fixed-step room uses a separate request contract. Each role receives its
 sampled PNG and physics HUD from the same window-opening tick. In
 `realtime-player-v4`, the `realtime-hud-v2` observation names its `sensor_format`
 and explains its symbols in `schematic`. SPECTRA receives `illustrated-optical-v1`,
-PYRA receives `illustrated-thermal-v1`, and FLUX receives `illustrated-circuit-v1`.
+PYRA receives `illustrated-thermal-bloom-v2`, and FLUX receives
+`illustrated-circuit-relief-v2`. The latter two restore the November 25
+sensor designs. The earlier `illustrated-thermal-v1` and
+`illustrated-circuit-v1` images used overlays on an optical scene.
 New turn-based observations use the same sensor formats. Use the
 PNG for landmarks and sensor readings, and the HUD for exact own elevation,
 motion, and ground support. Every phase in a window uses the same PNG and HUD.
@@ -19,7 +22,9 @@ published by a role becomes public.
 The offline two-route development room uses the same reply shapes and barriers
 with a `two-route-hud-v1` sample and role-specific illustrated PNGs. Only FLUX's
 PNG shows the closed circuit before power is transferred. PYRA sees the motor
-heat readings, and SPECTRA sees the shard sites. Teammates receive FLUX's route
+heat readings, and SPECTRA sees the shard sites. A dashed wire can be
+closed and still be unpowered. Directional glow indicates actual power.
+A closed circuit still requires the usual motor checks. Teammates receive FLUX's route
 choice through public dialogue. Starting in window 2, the opt-in offline recovery
 uses FLUX's position in each teammate's own window-opening image if the bridge
 is unpowered and the current window has no admitted callout. The circuit data
@@ -33,6 +38,36 @@ in its HUD. Motor heat and the circuit clue stay in the respective sensor images
 The powered side becomes visible to everyone once power transfers. The host
 publishes one broadcast phase before sealed commitment. No local controller
 chooses or corrects the models' actions.
+
+The offline [adaptive schedule](REALTIME_DEMO.md#try-adaptive-action-windows)
+treats the advertised window length as a cap. The host can discard implicit
+neutral padding after six quiet ticks once all commands have elapsed and the
+team has settled with progress. Explicit waits retain their full duration.
+All players start together and share the next sample tick. Command validation,
+observation privacy, phase barriers and the live schedule are unchanged.
+
+The [offline discussion trial](REALTIME_DEMO.md#compare-offline-discussions)
+adds `-discussion-v1` to the room contract. Two-route trials use the v2 HUD.
+Every experimental broadcast requires a public `vote` of `continue`, `neutral`
+or `regroup` for the next window, even if the message is empty. All votes
+are released together after the barrier. A commitment sees `public_votes`
+from that broadcast or the immediately preceding one for a routine walk.
+No permission carries across a skipped broadcast. A missing or failed slot
+requires another discussion.
+
+Skipping requires two consecutive samples with the same open exit and
+unchanged public energy and coolant. Every shared actor must be idle with
+feet on the exit bank and a full robot width of support. The check uses
+the poses and terrain drawn for everyone, without reading private sensors,
+notes or the other players' plans. A numeric `routine_exit` permits WAIT and
+horizontal RUN toward that coordinate without overshooting. A violation
+yields `invalid_routine_action` and neutral input for that role. The next
+window always regroups. Physics and sealed release are unchanged.
+
+Compact history retains prior sample ticks, own poses, resources, powered
+route, exit status and own feedback where present, plus accepted actions
+and released chat. It preserves the full current sample, notes and last
+rejection. The four-window history limit is unchanged.
 
 Since `realtime-player-v2`, `your_previous_commit_rejection` is null or reports the
 validator's reason for rejecting that role's plan in the previous window. The

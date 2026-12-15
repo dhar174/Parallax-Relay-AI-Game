@@ -18,8 +18,10 @@ from ..rooms import get_room
 from .coordination import Coordinator, CoordinationStop, FULL_PHASES, REDUCED_PHASES
 from .journal import Journal
 from .manual import ManualAgent, ManualControls
-from .observations import observe
-from .physics import TILE, initial_world, step
+from .observations import actors, observe
+from .discussion import POLICIES, public_travel
+from .pacing import Policy, Settlement
+from .physics import EXIT_X, FAR_BANK, TILE, initial_world, step
 from .players import ReactiveAgent
 from .settings import make_live_agents
 from . import two_route
@@ -28,9 +30,23 @@ from .wire import contract_identity
 
 class Session:
     def __init__(self, out: Path, mode, settings, *, profile=None, paced=True, latency='demo', run_id=None,
-                 outer_deadline=None, trial: two_route.Trial | None = None, viable_route: str | None = None):
+                 outer_deadline=None, trial: two_route.Trial | None = None, viable_route: str | None = None,
+                 adaptive: bool = False, discussion=None, compact=False):
         if mode not in {'reactive', 'manual', 'baseline', 'test', 'live', 'two-route'}:
             raise ValueError('Unknown source')
+        if adaptive and (mode in ('live', 'baseline') or settings.clock_mode != 'freeze'):
+            raise ValueError('Adaptive windows require offline physics with a frozen discussion clock')
+        if discussion is not None:
+            if (discussion not in POLICIES or not adaptive or mode not in ('reactive', 'two-route')
+                    or settings.communication_rounds != 1 or settings.window_ticks != 120
+                    or settings.max_attempts != 1 or settings.action_points != 8 or settings.max_commands != 4):
+                raise ValueError('Discussion policies require offline adaptive single-broadcast physics')
+        elif compact or (trial and trial.travel_vote):
+            raise ValueError('Compact context and travel fixtures require a discussion policy')
+        self.discussion = discussion
+        self.compact = compact
+        experiment = {} if not discussion else dict(discussion=discussion, context='compact' if compact else 'current')
+        self.window_policy = Policy.SHORT if adaptive else Policy.FIXED
         if (mode == 'two-route') != (trial is not None):
             raise ValueError('Two-route configuration requires the offline two-route mode')
         if trial and (settings.clock_mode != 'freeze' or settings.communication_rounds != 1
@@ -86,11 +102,12 @@ class Session:
             room_name, room_version = 'Raised Span', 'raised-span-physics-v1'
         self.room_version = room_version
         self.emit('match', mode=mode, room=room_name, room_version=room_version,
+                  window_policy=self.window_policy.value,
                   window_ticks=1 if mode == 'baseline' else settings.window_ticks,
                   action_points=0 if mode == 'baseline' else settings.action_points,
                   max_windows=12 if mode == 'baseline' else settings.max_windows,
                   sources={r: self._source(r) for r in ROLES},
-                  tick_rate=settings.tick_rate, clock_mode=settings.clock_mode)
+                  tick_rate=settings.tick_rate, clock_mode=settings.clock_mode, **experiment)
         if mode != 'baseline':
             self.emit('state', world=self._durable_view)
         room_details = {}
@@ -99,18 +116,21 @@ class Session:
                 **initial_config, 'first_callout_delay': trial.first_callout_delay,
                 'missing_callout': trial.missing_callout, 'suppress_callout': trial.suppress_callout,
                 'follow_flux': trial.follow_flux, 'stop_flux_at_fork': trial.stop_flux_at_fork,
+                **({'travel_vote': trial.travel_vote} if trial.travel_vote else {}),
             }
         elif self.two_route:
             room_details = {'two_route': initial_config, 'profile': profile.name}
         self.journal.private('configuration', version=1, settings=settings.model_dump(), latency=latency,
+                             window_policy=self.window_policy.value,
                              room_version=room_version,
                              player_feed=feed_identity(),
-                             contract=None if mode == 'baseline' else contract_identity(two_route=bool(viable_route)),
+                             contract=None if mode == 'baseline' else contract_identity(
+                                 two_route=bool(viable_route or (discussion and trial)), experiment=bool(discussion)),
                              source=collect_source(Path(__file__).resolve().parents[2]),
                              environment=collect_environment(),
                              players={r: self._source(r) for r in ROLES},
                              rates={r: v.model_dump() for r, v in profile.rates.items()} if profile else {},
-                             **room_details)
+                             **experiment, **room_details)
 
     def _source(self, role):
         if self.profile:
@@ -129,7 +149,7 @@ class Session:
     def emit(self, kind, **data):
         if self._started_at is not None:
             data.setdefault('wall_seconds', round(time.monotonic() - self._started_at, 6))
-        if kind in ('attempt_started', 'attempt'):
+        if kind in ('attempt_started', 'attempt', 'request_size'):
             self.journal.private(kind, **data)
             return
         if kind == 'dialogue':
@@ -193,6 +213,7 @@ class Session:
     def status(self):
         return {'mode': self.mode, 'room_version': self.room_version, 'status': 'ended' if self._done.is_set() else
                 'running' if self._thread else 'idle', 'run_id': self.journal.run_id,
+                'window_policy': self.window_policy.value,
                 'window_ticks': 1 if self.mode == 'baseline' else self.settings.window_ticks,
                 'action_points': 0 if self.mode == 'baseline' else self.settings.action_points}
 
@@ -299,7 +320,8 @@ class Session:
                     missing_callout=self.trial.missing_callout,
                     suppress_callout=self.trial.suppress_callout, paced=self.paced,
                     follow_flux=self.trial.follow_flux and role != 'FLUX',
-                    stop_flux_at_fork=self.trial.stop_flux_at_fork and role == 'FLUX')
+                    stop_flux_at_fork=self.trial.stop_flux_at_fork and role == 'FLUX',
+                    **({'travel_vote': self.trial.travel_vote} if self.trial.travel_vote else {}))
                 for role in ROLES
             }
         elif self.mode == 'test':
@@ -313,7 +335,8 @@ class Session:
                 agents = {r: ManualAgent(agent, self._controls) for r, agent in agents.items()}
         phases = FULL_PHASES if self.settings.communication_rounds == 2 else REDUCED_PHASES
         coordinator = Coordinator(agents, self.settings, self.profile.rates if self.profile else {},
-                                  self.emit, phases=phases, run_id=self.journal.run_id)
+                                  self.emit, phases=phases, run_id=self.journal.run_id,
+                                  discussion=self.discussion, compact=self.compact)
         self._budget = coordinator.budget
         try:
             for window in range(1, self.settings.max_windows + 1):
@@ -329,6 +352,8 @@ class Session:
                     self.emit('observation', role=role, window=window, tick=self.world.tick)
                 programs, _ = await self._coordinate(coordinator, observations, window, deadline)
                 self.journal.private('private_notes', notes=coordinator.notes)
+                settlement = (Settlement(self.window_policy, self.world, programs)
+                              if self.window_policy is Policy.SHORT else None)
                 started_at = time.monotonic()
                 largest_lag = 0.
                 for offset in range(self.settings.window_ticks):
@@ -338,12 +363,15 @@ class Session:
                         largest_lag = max(largest_lag, time.monotonic() - due)
                     if time.monotonic() >= deadline:
                         raise CoordinationStop('time_limit')
-                    self._step(programs, offset, release=coordinator.dispositions if offset == 0 else None,
-                               sample_tick=sample_tick)
-                    if self.world.completed:
+                    release = coordinator.dispositions if offset == 0 else None
+                    events = self._step(programs, offset, release=release, sample_tick=sample_tick)
+                    if self.world.completed or (settlement and settlement.ready(self.world, events)):
                         break
-                self.emit('checkpoint', window=window, tick=self.world.tick, world=self.world.snapshot())
-                self.journal.private('pacing', period='action', max_lag_seconds=largest_lag,
+                finish = ('victory' if self.world.completed else
+                          'limit' if offset + 1 == self.settings.window_ticks else 'settled')
+                self.emit('checkpoint', window=window, tick=self.world.tick, world=self.world.snapshot(),
+                          action_ticks=offset + 1, finish=finish)
+                self.journal.private('pacing', period='action', max_lag_seconds=largest_lag, finish=finish,
                                      ticks=offset + 1, seconds=time.monotonic() - started_at)
                 if self.world.completed:
                     return 'checkpoint'
@@ -363,13 +391,22 @@ class Session:
     def _sample(self, window):
         if self.two_route:
             return {role: two_route.observe(self.world, role, window,
-                                            settings=self.settings if self.profile else None,
+                                            settings=self.settings if self.profile or self.discussion else None,
                                             consequences=self._feedback[role]) for role in ROLES}
         return {role: observe(self.world, role, window, self.settings, consequences=self._feedback[role])
                 for role in ROLES}
 
     async def _coordinate(self, coordinator, observations, window, deadline):
         if self.settings.clock_mode == 'freeze':
+            if self.discussion:
+                # These are the same actors, exit lamps and surfaces drawn for every role.
+                bank, exit_x = FAR_BANK, EXIT_X
+                if self.two_route and self.world.powered_route:
+                    route = two_route.ROUTES[self.world.powered_route]
+                    bank, exit_x = route.bank, route.exit
+                travel = public_travel(actors(self.world), bank, exit_x if self.world.exit_unlocked else None,
+                                       self.world.energy, self.world.coolant)
+                return await coordinator.coordinate(observations, window, deadline, travel=travel)
             return await coordinator.coordinate(observations, window, deadline)
         intake = asyncio.create_task(coordinator.coordinate(observations, window, deadline))
         neutral = {role: [] for role in ROLES}
@@ -426,3 +463,4 @@ class Session:
             payload = dict(consequence)
             event_kind = payload.pop('kind')
             self.emit('consequence', window=self.window, event_kind=event_kind, **payload)
+        return consequences

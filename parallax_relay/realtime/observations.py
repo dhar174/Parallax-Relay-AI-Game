@@ -4,13 +4,11 @@ import json
 
 from ..protocol import Observation, ROLES
 from ..illustration import (
-    Actor, CELL, CIRCUIT_ROW, CLOSED, CONSOLE, DECK, DECK_ROW, EXIT, HEAT, Mark, OPEN,
-    SENSOR_FORMATS, SHARD, Viewport, render_player_view,
+    Actor, CONSOLE, DECK, DECK_ROW, EXIT, Mark, SENSOR_FORMATS, SHARD, Viewport, render_player_view,
 )
+from ..render import DX, px
 from ..rooms import get_room
-from . import physics
-from .flux_view import CircuitSample
-from .pyra_view import ThermalSample
+from . import flux_view, physics, pyra_view
 from .wire import ACTION_COST, MAX_COMMANDS, MAX_RUN_TICKS, RUN_TICKS_PER_POINT
 
 
@@ -20,7 +18,7 @@ VIEWPORT = Viewport(physics.LEFT_EDGE, physics.RIGHT_EDGE)
 _SENSOR_GUIDES = {
     'SPECTRA': 'The illustrated optical view marks your memory shard.',
     'PYRA': 'Read motor heat from the numbered thermal meter and halo.',
-    'FLUX': 'The circuit panel marks the motor and the optional energy cell. A powered bridge is labeled ON.',
+    'FLUX': 'The circuit panel marks the motor and the optional energy cell. A glowing line with arrows means the bridge is powered.',
 }
 _GOALS = {
     'SPECTRA': 'Recover the memory shard that your optical sensor marks.',
@@ -75,16 +73,16 @@ def _schematic_columns(world: physics.World):
     return tuple(_column(world.robots[name].x) for name in ROLES)
 
 
-def sample_flux_circuit(world: physics.World) -> CircuitSample:
+def sample_flux_circuit(world: physics.World) -> flux_view.CircuitSample:
     """Freeze the same columns, circuit state and own height available to FLUX."""
-    return CircuitSample(_schematic_columns(world), world.robots['FLUX'].y,
-                         world.bridge_powered, world.cell_collected, world.exit_unlocked)
+    return flux_view.CircuitSample(_schematic_columns(world), world.robots['FLUX'].y,
+                                   world.bridge_powered, world.cell_collected, world.exit_unlocked)
 
 
-def sample_pyra_thermal(world: physics.World) -> ThermalSample:
+def sample_pyra_thermal(world: physics.World) -> pyra_view.ThermalSample:
     """Freeze the columns, motor heat, own height and bridge state visible to PYRA."""
-    return ThermalSample(_schematic_columns(world), world.heat, world.robots['PYRA'].y,
-                         world.bridge_powered, world.exit_unlocked)
+    return pyra_view.ThermalSample(_schematic_columns(world), world.heat, world.robots['PYRA'].y,
+                                   world.bridge_powered, world.exit_unlocked)
 
 
 def surface(solid):
@@ -97,8 +95,16 @@ def actors(world):
 
 
 def _image(world: physics.World, role: str, window: int) -> bytes:
+    if role in ('PYRA', 'FLUX'):
+        # Retain the approved projection at integer tiles, including the
+        # public sub-tile positions and heights supported by the new HUD.
+        floor = pyra_view._LEFT if role == 'PYRA' else flux_view._LEFT
+        feet = tuple((a.role, round(px(a.x / physics.TILE)), floor - round(a.y * DX / physics.TILE))
+                     for a in actors(world))
+        if role == 'PYRA':
+            return pyra_view.render_thermal_bloom(sample_pyra_thermal(world), feet)
+        return flux_view.render_circuit_relief(sample_flux_circuit(world), feet, px(physics.CELL_X // physics.TILE))
     exit_prop = 'exit-open' if world.exit_unlocked else 'exit-closed'
-    traces = ()
     marks = [
         Mark(physics.EXIT_X, physics.BANK_HEIGHT, 'Exit', EXIT, exit_prop),
         Mark(physics.MOTOR_X, 0, '', CONSOLE, 'motor-console'),
@@ -108,18 +114,9 @@ def _image(world: physics.World, role: str, window: int) -> bytes:
                           'Bridge deck', DECK, row=DECK_ROW))
     if role == 'SPECTRA' and not world.shard_collected:
         marks.append(Mark(physics.SHARD_X, physics.BANK_HEIGHT + 45, 'Shard', SHARD, 'memory-shard'))
-    if role == 'PYRA':
-        marks.append(Mark(physics.MOTOR_X, 0, f'Heat {world.heat}', HEAT[world.heat], heat=world.heat))
-    if role == 'FLUX':
-        traces = ((physics.MOTOR_X, physics.GAP_RIGHT, CLOSED if world.bridge_powered else OPEN),)
-        marks.append(Mark(physics.MOTOR_X, 0, 'Console', CONSOLE))
-        marks.append(Mark(physics.MOTOR_X, 0, 'Bridge ON' if world.bridge_powered else 'Bridge OFF',
-                          CLOSED if world.bridge_powered else OPEN, row=CIRCUIT_ROW))
-        if not world.cell_collected:
-            marks.append(Mark(physics.CELL_X, physics.BANK_HEIGHT + 30, 'Energy cell', CELL, 'energy-cell'))
     return render_player_view(role, window, world.tick, VIEWPORT, banks=tuple(map(surface, physics.BANKS)),
                               decks=(surface(physics.DECK),) if world.bridge_powered else (),
-                              actors=actors(world), marks=marks, traces=traces)
+                              actors=actors(world), marks=marks)
 
 
 def observe(world: physics.World, role: str, window: int, settings, *, consequences=()) -> Observation:

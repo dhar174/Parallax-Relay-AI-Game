@@ -11,6 +11,7 @@ from ..protocol import (
     Observation, Phase, ReplyValidationError, ROLES, _unique_object,
 )
 from ..provenance import canonical_hash
+from .discussion import VOTES
 
 CONTRACT_VERSION = 'realtime-player-v4'
 PHASES = ('broadcast', 'negotiate', 'commit')
@@ -77,8 +78,18 @@ then all three robots must be grounded within exit_radius of that exit. A fall r
 you to your checkpoint and ends your commands for the window. Check the next HUD."""
 
 
-def _contract(two_route: bool) -> tuple[str, str]:
-    return (TWO_ROUTE_CONTRACT, TWO_ROUTE_RULES) if two_route else (CONTRACT_VERSION, REALTIME_RULES)
+def _contract(two_route: bool, experiment=False) -> tuple[str, str]:
+    version, rules = (TWO_ROUTE_CONTRACT, TWO_ROUTE_RULES) if two_route else (CONTRACT_VERSION, REALTIME_RULES)
+    if experiment:
+        version += '-discussion-v1'
+        rules = rules.replace('Coordinate via one public broadcast before each commit. ', '')
+        rules += """
+Broadcast a concise discovery, intention or request. Your public vote concerns the NEXT
+window. Choose continue for a routine walk to the open exit, neutral if unsure, or regroup
+to require discussion. Votes publish together. On routine windows there is no broadcast.
+A numeric routine_exit marks a routine commit and gives the exit x coordinate. In that
+case, WAIT or RUN toward it. Do not jump, interact or pass the exit."""
+    return version, rules
 
 
 class PlanSettings(Protocol):
@@ -127,7 +138,7 @@ def _action_schema() -> dict:
     })
 
 
-def response_schema(phase: Phase) -> dict:
+def response_schema(phase: Phase, *, experiment=False) -> dict:
     """Provider JSON Schema. The host enforces length, identity, and game limits locally."""
     if phase not in PHASES:
         raise ValueError('Unknown real-time phase')
@@ -140,13 +151,15 @@ def response_schema(phase: Phase) -> dict:
         properties['notes'] = {'type': 'string', 'description': f'Private factual notes, at most {MAX_NOTES_CHARS} characters.'}
     else:
         properties['message'] = {'type': 'string', 'description': f'Public speech, at most {MAX_MESSAGE_CHARS} characters.'}
+    if experiment and phase == 'broadcast':
+        properties['vote'] = {'type': 'string', 'enum': list(VOTES)}
     return _object_schema(properties)
 
 
-def contract_identity(*, two_route: bool = False) -> dict:
+def contract_identity(*, two_route: bool = False, experiment=False) -> dict:
     """Archive the public contract with digests of its UTF-8 text and canonical JSON schemas."""
-    version, rules = _contract(two_route)
-    schemas = {phase: response_schema(phase) for phase in PHASES}
+    version, rules = _contract(two_route, experiment)
+    schemas = {phase: response_schema(phase, experiment=experiment) for phase in PHASES}
     return {
         'version': version,
         'system_rules': rules,
@@ -247,9 +260,9 @@ def _reject_constant(value: str):
     raise ValueError('Nonfinite JSON number')
 
 
-def parse(raw_text: str, phase: Phase, window: int, request_id: str, settings: PlanSettings) -> dict:
+def parse(raw_text: str, phase: Phase, window: int, request_id: str, settings: PlanSettings, *, experiment=False) -> dict:
     """Select and validate only the issued attempt. Exceptions never repeat model text."""
-    required_keys = response_schema(phase)['required']
+    required_keys = response_schema(phase, experiment=experiment)['required']
     if not isinstance(raw_text, str) or len(raw_text) > MAX_REPLY_CHARS:
         raise ReplyValidationError('response_size')
     try:
@@ -270,6 +283,8 @@ def parse(raw_text: str, phase: Phase, window: int, request_id: str, settings: P
             raise ReplyValidationError('invalid_json_schema')
         validate_actions(reply['actions'], settings)
     elif not _text_fits(reply['message'], MAX_MESSAGE_CHARS):
+        raise ReplyValidationError('invalid_json_schema')
+    if 'vote' in reply and reply['vote'] not in VOTES:
         raise ReplyValidationError('invalid_json_schema')
     return reply
 
@@ -300,7 +315,7 @@ def _own_sample(hud: dict, role: str, window: int) -> bool:
             and type(hud.get('sample_tick')) is int and hud['sample_tick'] >= 0)
 
 
-def _history_json(records: Sequence[dict], role: str, window: int) -> str:
+def _history_json(records: Sequence[dict], role: str, window: int, *, compact=False) -> str:
     history = []
     required_action_keys = set(_action_schema()['required'])
     for record in records:
@@ -313,7 +328,11 @@ def _history_json(records: Sequence[dict], role: str, window: int) -> str:
             _measure_command(action, required_action_keys)
         messages = [_message_payload(_published_message(m, record['window'], 'commit'))
                     for m in record['public_messages']]
-        history.append({'window': record['window'], 'observation': record['observation'],
+        hud = record['observation']
+        if compact:
+            hud = {key: hud[key] for key in ('sample_tick', 'self', 'resources', 'powered_route',
+                                             'exit_unlocked', 'your_feedback') if key in hud}
+        history.append({'window': record['window'], 'observation': hud,
                         'your_actions': record['your_actions'], 'public_messages': messages})
     return json.dumps(history, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
 
@@ -322,6 +341,9 @@ def _history_json(records: Sequence[dict], role: str, window: int) -> str:
 class RealtimeRequest(AgentRequest):
     request_id: str
     limits: _Limits
+    experiment: bool = False
+    routine_exit: int | None = None
+    public_votes: tuple[tuple[str, str], ...] = ()
     previous_commit_rejection: PlanRejection | None = None
 
     @property
@@ -330,10 +352,10 @@ class RealtimeRequest(AgentRequest):
 
     @property
     def contract(self) -> tuple[str, str]:
-        return _contract(self.observation.hud.get('schema') == TWO_ROUTE_HUD)
+        return _contract(self.observation.hud.get('schema') == TWO_ROUTE_HUD, self.experiment)
 
     def wire_contract(self) -> tuple[str, dict]:
-        return self.contract[1], response_schema(self.phase)
+        return self.contract[1], response_schema(self.phase, experiment=self.experiment)
 
     def prompt_text(self) -> str:
         return json.dumps({
@@ -344,6 +366,8 @@ class RealtimeRequest(AgentRequest):
             'your_recent_history': json.loads(self.history_json), 'your_private_notes': self.private_notes,
             'your_previous_commit_rejection': (asdict(self.previous_commit_rejection)
                                                if self.previous_commit_rejection is not None else None),
+            **({'routine_exit': self.routine_exit, 'public_votes': dict(self.public_votes)}
+               if self.experiment else {}),
             'format_repair': self.repair,
         }, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
 
@@ -351,6 +375,7 @@ class RealtimeRequest(AgentRequest):
 def make_request(observation: Observation, phase: Phase, messages: Sequence[ChatMessage | dict],
                  history: Sequence[dict], notes: str, window: int, request_id: str,
                  settings: RequestSettings, *,
+                 experiment=False, compact=False, routine_exit=None, public_votes=(),
                  previous_commit_rejection: PlanRejection | None = None) -> RealtimeRequest:
     """Freeze one sampled role view, published chat, prior own history and the issued attempt ID."""
     if (not isinstance(observation, Observation) or observation.role not in ROLES or phase not in PHASES
@@ -364,7 +389,8 @@ def make_request(observation: Observation, phase: Phase, messages: Sequence[Chat
     return RealtimeRequest(
         observation=observation, phase=phase,
         messages=tuple(_published_message(m, window, phase) for m in messages),
-        history_json=_history_json(history, observation.role, window), private_notes=notes,
+        history_json=_history_json(history, observation.role, window, compact=compact), private_notes=notes,
+        experiment=experiment, routine_exit=routine_exit, public_votes=tuple(public_votes),
         request_id=request_id, limits=_Limits.from_settings(settings),
         previous_commit_rejection=previous_commit_rejection,
         max_output_tokens=settings.max_output_tokens,

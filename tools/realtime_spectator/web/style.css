@@ -97,6 +97,9 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
 #sensor-details { max-width: 65ch; margin: 7px auto 0; color: #3c3c32; line-height: 1.5; }
 #sensor-zoom { margin-top: 9px; }
 #sensor-zoom[aria-pressed="true"] { background: #f1e9d9; }
+#pacing { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 8px 14px; border-top: 1px solid #bac6b1; background: #eff3e9; color: #36513e; font-size: .8rem; font-variant-numeric: tabular-nums; }
+#pacing strong { font: 650 .75rem/1.4 var(--mono); }
+#ticks-saved { margin-left: auto; font-weight: 650; }
 .readout { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr 1fr; border-top: 1px solid #b7ae9e; }
 .readout > div { min-width: 0; padding: 8px 14px; border-left: 1px solid #ddd7c8; }
 .readout > div:first-child { border-left: 0; }

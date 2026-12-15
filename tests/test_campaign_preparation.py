@@ -1,4 +1,6 @@
 """Preparation receipts must bound the approved design without running trials."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -15,6 +17,35 @@ class CampaignPreparationTests(unittest.TestCase):
     def command(self, *args):
         return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
                               cwd=ROOT, capture_output=True, text=True)
+
+    def test_cli_diagnoses_preparation_failures_without_printing_inputs(self):
+        from scripts import prepare_campaign as prep
+        for error, code, message in (
+            (MemoryError('private'), 1, 'insufficient memory'),
+            (FileExistsError('private'), 2, 'already exists'),
+            (OSError(12, 'private'), 2, 'errno=12'),
+            (ValueError('private'), 2, 'validation'),
+        ):
+            with (self.subTest(message=message), patch.object(prep, 'write_bundle', side_effect=error),
+                  redirect_stderr(StringIO()) as err, redirect_stdout(StringIO()) as out):
+                self.assertEqual(prep.main(['prepare', '--out', 'unused']), code)
+                self.assertIn(message, err.getvalue())
+                self.assertNotIn('private', err.getvalue())
+                self.assertEqual(out.getvalue(), '')
+
+    def test_cli_diagnoses_receipt_drift_without_accepting_it(self):
+        from scripts import prepare_campaign as prep
+        receipt = {'source': {'status': 'dirty'}, 'environment': {'value': {'status': 'complete'}}}
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / 'receipt.json').write_text(json.dumps(receipt), encoding='utf-8')
+            for field, label in (('source', 'source'), ('environment', 'environment'), ('other', 'receipt')):
+                changed = {**receipt, field: 'private'}
+                with (self.subTest(field=field), patch.object(prep, 'build_bundle', return_value=({}, changed)),
+                      redirect_stderr(StringIO()) as err, redirect_stdout(StringIO()) as out):
+                    self.assertEqual(prep.main(['check', '--bundle', temp]), 2)
+                    self.assertIn(label + ' mismatch', err.getvalue())
+                    self.assertNotIn('private', err.getvalue())
+                    self.assertEqual(out.getvalue(), '')
 
     def test_preparation_counts_approved_assignments_and_every_baseline(self):
         # Dropping deduplication, baselines, an arm, or retries changes exposure.

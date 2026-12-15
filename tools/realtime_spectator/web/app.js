@@ -23,11 +23,13 @@ const announced = new Set();
 const announcementQueue = [];
 const cards = new Map();
 let token = null, runID = '', cursor = 0, mode = '', status = 'idle', phase = '', windowNumber = 0;
+let discussion = null, routineCount = 0;
 let dialogueTotal = 0, currentGroup = null, connected = false, startedHere = false;
 let restoringSpeech = false, restoredSpeech = null;
 let feedGeneration = 0, feedKey = '', imageURL = '', announcementTimer = 0;
 let controlPending = '', restartAvailable = false;
 let recordingFailed = false, twoRoute = false;
+let windowLimit = 0, skippedTicks = 0;
 
 function make(tag, parent, text = '') {
   const el = document.createElement(tag);
@@ -103,6 +105,11 @@ function configure(data) {
     setText('scene-heading', label);
   }
   setText('source', modeLabels[mode] || words(mode) || 'Local match');
+  byId('pacing').hidden = data.window_policy !== 'settle-6';
+  if (!byId('pacing').hidden) {
+    windowLimit = data.window_ticks;
+    if (!byId('window-summary').textContent) setText('window-summary', 'Up to ' + windowLimit + ' ticks per window');
+  }
   manual.configure(mode, data);
   for (const role of ROLES) {
     const source = data.sources?.[role] ?? data.players?.[role]?.source;
@@ -362,11 +369,23 @@ function eventRow(event, historical) {
       configure(event);
       if (event.world) updateWorld(event.world);
       break;
+    case 'discussion': {
+      if (event.skipped) routineCount++;
+      const label = event.skipped ? 'Routine movement' :
+        ['after_routine', 'requested', 'incomplete_round', 'public_change'].includes(event.reason)
+          ? 'Regrouping' : 'Team discussion';
+      discussion = {skipped: event.skipped, label};
+      byId('discussion-summary').hidden = false;
+      setText('discussion-summary', label + ' · ' + words(event.policy) + ' · ' +
+        routineCount + (routineCount === 1 ? ' discussion skipped' : ' discussions skipped'));
+      break;
+    }
     case 'phase_open':
       announceGroup(currentGroup, historical);
       currentGroup = null;
       phase = event.phase; status = 'running';
-      setText('phase', phaseNames[phase] || words(phase));
+      setText('phase', discussion ? (phase === 'commit' ? 'Deciding actions' :
+        discussion.label) : phaseNames[phase] || words(phase));
       setText('team-caption', phase === 'commit' ? 'Collecting sealed plans' : 'Public discussion');
       if (phase !== 'commit') manual.close(event.window, 'Waiting for the next commit phase.');
       for (const role of ROLES) setReady(role, 'pending');
@@ -386,7 +405,7 @@ function eventRow(event, historical) {
     case 'window_started':
       announceGroup(currentGroup, historical); currentGroup = null;
       phase = 'action'; status = 'running';
-      setText('phase', scene.baseline ? 'Turn resolution' : 'In motion');
+      setText('phase', scene.baseline ? 'Turn resolution' : discussion?.skipped ? 'Routine movement' : 'In motion');
       setText('team-caption', 'Shared start · Tick ' + (event.start_tick ?? event.tick));
       manual.close(event.window, 'Programs have started.');
       released(event);
@@ -394,6 +413,12 @@ function eventRow(event, historical) {
     case 'state': updateWorld(event.world); break;
     case 'checkpoint':
       updateWorld(event.world); phase = 'checkpoint';
+      if (!byId('pacing').hidden && Number.isSafeInteger(event.action_ticks)) {
+        const label = {settled: 'settled', limit: 'reached the limit', victory: 'completed the room'}[event.finish];
+        setText('window-summary', 'Window ' + event.window + ' ' + label + ' in ' + event.action_ticks + (event.action_ticks === 1 ? ' tick' : ' ticks'));
+        if (event.finish === 'settled') skippedTicks += windowLimit - event.action_ticks;
+        setText('ticks-saved', skippedTicks + ' idle ticks skipped');
+      }
       setText('phase', 'Checkpoint');
       setText('team-caption', 'Window ' + event.window + ' ended · Tick ' + event.tick);
       break;
@@ -420,6 +445,11 @@ function resetPage() {
   setText('speech-reader-label', ''); setText('speech-reader-text', '');
   clearTimeout(announcementTimer); announcementTimer = 0;
   clearFeed(); scene.reset(); manual.close(0, '', true);
+  discussion = null; routineCount = 0;
+  byId('discussion-summary').hidden = true;
+  setText('discussion-summary', '');
+  skippedTicks = 0;
+  setText('window-summary', ''); setText('ticks-saved', '');
   byId('transcript').replaceChildren(); byId('consequences').replaceChildren();
   byId('dialogue-empty').hidden = byId('events-empty').hidden = false;
   byId('result').hidden = byId('released-plans').hidden = true;

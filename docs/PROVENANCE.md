@@ -11,7 +11,12 @@ The real-time launcher writes a versioned local journal with its own run ID and
 monotonic event sequence. `events.jsonl` contains the spectator projection,
 including dialogue, phase transitions and committed simulation samples.
 `feeds/` contains the exact input PNGs sampled for each role and window. With
-`realtime-player-v4`, all three feeds use the illustrated platform view. New
+`realtime-player-v4`, each role receives an illustrated PNG. Feed identity
+`illustrated-platform-v2` restores dedicated Thermal Bloom and Circuit Relief
+rendering while retaining the illustrated optical scene. The version
+distinguishes this change even when the source sprite digest is unchanged.
+Earlier `illustrated-platform-v1` images used the shared optical background.
+Replay serves the original files. New
 real-time configuration rows and new turn-based manifests record the
 `player_feed` format and the SHA-256 digest of the art used for model inputs.
 The same feed identity is fingerprinted in new turn-based campaign and run
@@ -27,6 +32,24 @@ For a profile with explicit Gemini thinking, its role source also records the
 selected `thinking_level`. Other and older sources may omit the field.
 `simulation.jsonl` holds the accepted schedule and state hashes for deterministic
 replay. `result.json` reports the final stop reason and completion state.
+
+Opt-in offline discussion recordings add `discussion` and `context` to the
+match and configuration, plus `travel_vote` on extended two-route fixtures.
+The configuration archives the experimental rules and schema. Spectator
+`discussion` events give the decision reason and skip flag. A `votes` event
+records the public batch after a broadcast. A skipped phase produces no
+attempt, reservation or dialogue. Private `request_size` rows count UTF-8
+prompt bytes and raw PNG bytes separately, excluding system rules, JSON
+schema and transport encoding. These sizes do not measure provider tokens.
+Replay still verifies physics independently of timing projections.
+
+New real-time match and private configuration rows include `window_policy`
+(`fixed` or `settle-6`). Physics checkpoints report `action_ticks` and
+`finish` (`settled`, `limit` or `victory`). Private action pacing rows
+record the same duration as `ticks` and carry the same `finish` value.
+Older records can omit these fields. Recover starts from the recorded
+schedule, since early finishes change the next observation tick. Only
+`settled` windows contribute to the spectator's skipped-tick total.
 
 Two-route v2 recordings include the `two-route-physics-v1` room identity and the
 initial circuit selection in the private simulation's initial row. Replay uses

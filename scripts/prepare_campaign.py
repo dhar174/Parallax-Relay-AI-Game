@@ -385,13 +385,26 @@ def write_bundle(out, profile=None):
     return receipt
 
 
+class ReceiptMismatch(ValueError):
+    """Identify the mismatched section without exposing recorded input values."""
+
+    def __init__(self, receipt, expected):
+        self.section = 'receipt'
+        if isinstance(receipt, dict):
+            for key in ('source', 'environment'):
+                if canonical_hash(receipt.get(key)) != canonical_hash(expected.get(key)):
+                    self.section = key
+                    break
+        super().__init__(f'{self.section} mismatch')
+
+
 def check_bundle(bundle, require_clean=False, profile=None):
     specs, expected = build_bundle() if profile is None else build_bundle(profile=profile)
     if profile is not None and {path.name for path in bundle.iterdir()} != {*specs, 'receipt.json'}:
         raise ValueError('Exploratory bundle contains unexpected or missing files')
     receipt = read_json(bundle / 'receipt.json')
     if canonical_hash(receipt) != canonical_hash(expected):
-        raise ValueError('Receipt differs from current source/environment/inputs or worksheet')
+        raise ReceiptMismatch(receipt, expected)
     for filename, value in specs.items():
         candidate = read_json(bundle / filename)
         # Validate the unnormalized input just as registration does, then compare
@@ -432,9 +445,23 @@ def main(argv=None):
                            pilot_cap_assessment_required=receipt['guard_feasibility']['pilot_cap_assessment_required'])
         print(json.dumps(summary))
         return 0
-    except (OSError, ValueError, KeyError, TypeError):
-        print('Preparation failed: existing destination, invalid/drifted inputs, receipt, or worksheet; inspect offline.', file=sys.stderr)
-        return 2
+    except MemoryError:
+        print('Preparation failed: insufficient memory.', file=sys.stderr)
+        return 1
+    except ReceiptMismatch as exc:
+        reason = f'{exc.section} mismatch'
+    except FileExistsError:
+        reason = 'destination already exists'
+    except OSError as exc:
+        reason = 'operating system error'
+        for field in ('errno', 'winerror'):
+            number = getattr(exc, field, None)
+            if type(number) is int:
+                reason += f' ({field}={number})'
+    except (ValueError, KeyError, TypeError):
+        reason = 'input, worksheet or bundle validation failed'
+    print(f'Preparation failed: {reason}.', file=sys.stderr)
+    return 2
 
 
 if __name__ == '__main__':

@@ -9,11 +9,13 @@ import math
 from PIL import Image, ImageColor
 
 from ..illustration import (
-    CIRCUIT_ROW, CLOSED, CONSOLE, EXIT, FLUX_POSITION, HEAT, Mark, OPEN,
-    POSITION_ROW, SENSOR_FORMATS, SHARD, SIZE, render_player_view,
+    CONSOLE, EXIT, FLUX_POSITION, Mark, POSITION_ROW, SENSOR_FORMATS, SHARD, SIZE, render_player_view,
 )
 from ..protocol import ModelReply, Observation, ROLES, Usage
+from . import flux_view, pyra_view
 from . import physics as p
+from .sensor_art import Field
+from .discussion import VOTES
 from .observations import VIEWPORT, _recent_consequences, actors, surface
 from .players import _command
 from .wire import TWO_ROUTE_HUD
@@ -72,8 +74,11 @@ class Trial:
     suppress_callout: bool = False
     follow_flux: bool = False
     stop_flux_at_fork: bool = False
+    travel_vote: str | None = None
 
     def __post_init__(self):
+        if self.travel_vote is not None and self.travel_vote not in VOTES:
+            raise ValueError('Invalid travel fixture vote')
         if self.viable_route not in ROUTES:
             raise ValueError('Unknown viable route')
         if not math.isfinite(self.first_callout_delay) or not 0 <= self.first_callout_delay <= 600:
@@ -152,7 +157,8 @@ def initial_world(viable_route: str) -> TwoRouteWorld:
 
 
 _LEGENDS = {
-    'FLUX': 'CLOSED shows which circuit can be powered. A circuit trace does not support movement.',
+    'FLUX': 'CLOSED shows which circuit can be powered. Only powered wires glow with arrows. '
+            'A circuit trace does not support movement.',
     'PYRA': 'The numbered thermal readings show the heat of each motor.',
     'SPECTRA': 'Purple crystals labeled Shard mark the remaining memory shards.',
 }
@@ -164,7 +170,27 @@ _OBJECTIVES = {
 
 
 def _player_image(world: TwoRouteWorld, role: str, window: int) -> bytes:
-    marks, traces = [], []
+    decks = (surface(ROUTES[world.powered_route].deck),) if world.powered_route else ()
+    banks = tuple(map(surface, BANKS))
+    if role in ('PYRA', 'FLUX'):
+        exits = [(r.exit, r.bank.top, name == world.powered_route and world.exit_unlocked)
+                 for name, r in ROUTES.items()]
+        floor = pyra_view._LEFT if role == 'PYRA' else flux_view._LEFT
+        field = Field.project(VIEWPORT, floor, actors(world), banks + decks, exits)
+        if role == 'PYRA':
+            motors = tuple((VIEWPORT.x(r.motor), world.motor_heat[name]) for name, r in ROUTES.items())
+            return pyra_view.render_motors(field, motors)
+        circuits = []
+        for name, route in ROUTES.items():
+            near, far = route.deck.left, route.deck.right
+            if route.direction < 0:
+                near, far = far, near
+            circuits.append(flux_view.Circuit(
+                VIEWPORT.x(route.motor), VIEWPORT.x(near), VIEWPORT.x(far),
+                floor - round(route.bank.top * VIEWPORT.scale),
+                name == world.powered_route, name == world.viable_route))
+        return flux_view.render_circuits(field, tuple(circuits), ())
+    marks = []
     for name, route in ROUTES.items():
         powered = world.powered_route == name
         unlocked = powered and world.exit_unlocked
@@ -173,17 +199,8 @@ def _player_image(world: TwoRouteWorld, role: str, window: int) -> bytes:
         marks.append(Mark(route.motor, 0, '', CONSOLE, 'motor-console'))
         if role == 'SPECTRA' and not (powered and world.shard_collected):
             marks.append(Mark(route.shard, route.bank.top + 45, 'Shard', SHARD, 'memory-shard'))
-        elif role == 'PYRA':
-            heat = world.motor_heat[name]
-            marks.append(Mark(route.motor, 0, f'Heat {heat}', HEAT[heat], heat=heat))
-        elif role == 'FLUX':
-            closed = world.viable_route == name
-            traces.append((route.motor, (route.deck.left + route.deck.right) // 2, CLOSED if closed else OPEN))
-            marks.append(Mark(route.motor, 0, f'{name.title()} {"CLOSED" if closed else "OPEN"}',
-                              CLOSED if closed else OPEN, row=CIRCUIT_ROW))
-    decks = (surface(ROUTES[world.powered_route].deck),) if world.powered_route else ()
-    return render_player_view(role, window, world.tick, VIEWPORT, banks=tuple(map(surface, BANKS)),
-                              decks=decks, actors=actors(world), marks=marks, traces=traces)
+    return render_player_view(role, window, world.tick, VIEWPORT, banks=banks,
+                              decks=decks, actors=actors(world), marks=marks)
 
 
 def observe(world: TwoRouteWorld, role: str, window: int, *, settings=None, consequences=()) -> Observation:
@@ -242,7 +259,7 @@ def sensor_description(world: TwoRouteWorld, role: str) -> str:
 def _read_circuit(observation: Observation, routes: dict) -> str:
     with Image.open(BytesIO(observation.image_png)) as image:
         closed = [name for name, route in routes.items()
-                  if image.getpixel((VIEWPORT.x(route['motor']), CIRCUIT_ROW)) == ImageColor.getrgb(CLOSED)]
+                  if image.getpixel((VIEWPORT.x(route['motor']), 47)) == ImageColor.getrgb(flux_view._MINT)]
     if len(closed) != 1:
         raise ValueError('Expected one closed circuit on the FLUX feed')
     return closed[0]
@@ -254,7 +271,9 @@ def _visible_flux_route(observation: Observation, routes: dict) -> str | None:
         with Image.open(BytesIO(observation.image_png)) as image:
             if image.format != 'PNG' or image.mode != 'RGB' or image.size != SIZE:
                 return None
-            marks = [x for x in range(image.width) if image.getpixel((x, POSITION_ROW + 3)) == FLUX_POSITION]
+            row, color = ((265, ImageColor.getrgb('#dcd1ff')) if observation.role == 'PYRA'
+                          else (POSITION_ROW + 3, FLUX_POSITION))
+            marks = [x for x in range(image.width) if image.getpixel((x, row)) == color]
     except OSError:
         return None
     if len(marks) != 1:
@@ -317,7 +336,7 @@ class TrialAgent:
 
     def __init__(self, role: str, *, first_callout_delay: float, missing_callout: str,
                  suppress_callout: bool, paced: bool, follow_flux: bool = False,
-                 stop_flux_at_fork: bool = False):
+                 stop_flux_at_fork: bool = False, travel_vote=None):
         self.role = role
         self.first_callout_delay = first_callout_delay
         self.missing_callout = missing_callout
@@ -325,6 +344,7 @@ class TrialAgent:
         self.paced = paced
         self.follow_flux = follow_flux
         self.stop_flux_at_fork = stop_flux_at_fork
+        self.travel_vote = travel_vote
 
     async def respond(self, request) -> ModelReply:
         if request.role != self.role:
@@ -340,6 +360,13 @@ class TrialAgent:
         if request.phase == 'commit':
             actions = [] if self.role == 'FLUX' and self.stop_flux_at_fork else _plan(
                 request, circuit, self.missing_callout, self.follow_flux)
+            if self.travel_vote and self.role == 'SPECTRA' and actions:
+                # The development fixture lands beside the shard, then takes
+                # short walks to expose repeated safe scheduling opportunities.
+                if actions[0]['jump_at'] is not None:
+                    actions = [dict(actions[0], ticks=26), _command('WAIT', ticks=12), _command('COLLECT')]
+                elif request.observation.hud['exit_unlocked']:
+                    actions[0]['ticks'] = min(2, actions[0]['ticks'])
             body.update(actions=actions or [_command('WAIT', ticks=1)], notes='')
         elif circuit and not self.suppress_callout and not request.observation.hud['powered_route']:
             body['message'] = _CALLOUTS[circuit]
@@ -349,6 +376,10 @@ class TrialAgent:
                                'Awaiting FLUX. Left if we hear nothing.')
         else:
             body['message'] = ''
+        if getattr(request, 'experiment', False) and request.phase == 'broadcast':
+            body['vote'] = 'neutral'
+            if request.observation.hud['exit_unlocked']:
+                body['vote'] = self.travel_vote if self.role == 'PYRA' and self.travel_vote else 'continue'
         return ModelReply(json.dumps(body), Usage(0, 0))
 
     async def close(self):

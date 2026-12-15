@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from ..budget import Budget
 from ..config import ConfigError
 from ..protocol import ROLES
+from .discussion import POLICIES, VOTES
 from .journal import replay
 from .observations import observe
 from .physics import initial_world
@@ -72,15 +73,18 @@ def _parent_control(session, cleanup_seconds):
     session.close()
 
 
-def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *, outer_deadline=None, trial=None, viable_route=None):
+def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *, outer_deadline=None,
+         trial=None, viable_route=None, adaptive=False, discussion=None, compact=False):
     from .session import Session
     session = Session(out, mode, settings, profile=profile, latency=latency,
-                      run_id=run_id, outer_deadline=outer_deadline, trial=trial, viable_route=viable_route)
+                      run_id=run_id, outer_deadline=outer_deadline, trial=trial, viable_route=viable_route,
+                      adaptive=adaptive, discussion=discussion, compact=compact)
     print(f'Recording: {out.resolve()}', flush=True)
     if spectate and mode != 'live':
         def new_session():
             destination = out.with_name(f'{out.name}-restart-{uuid4().hex[:8]}')
-            replacement = Session(destination, mode, settings, latency=latency, trial=trial)
+            replacement = Session(destination, mode, settings, latency=latency, trial=trial,
+                                  adaptive=adaptive, discussion=discussion, compact=compact)
             print(f'Recording: {destination.resolve()}', flush=True)
             return replacement
 
@@ -147,6 +151,13 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, help='Fresh recording directory.')
     parser.add_argument('--clock', dest='clock_mode', choices=('freeze', 'continue'))
     parser.add_argument('--window-ticks', type=int)
+    parser.add_argument('--discussion', choices=POLICIES,
+                        help='Compare offline adaptive discussion schedules with structured public votes.')
+    parser.add_argument('--compact', action='store_true', help='Condense prior HUDs in discussion trials.')
+    parser.add_argument('--travel-vote', choices=VOTES,
+                        help='Two-route extended walk fixture with this public PYRA vote.')
+    parser.add_argument('--adaptive', action='store_true',
+                        help='End offline action windows after six quiet ticks with all robots settled.')
     parser.add_argument('--windows', type=int, dest='max_windows')
     parser.add_argument('--action-points', type=int)
     parser.add_argument('--phase-timeout', type=float, dest='phase_timeout_seconds')
@@ -169,10 +180,16 @@ def main(argv=None):
                 'action_points', 'phase_timeout_seconds', 'communication_rounds') if getattr(args, k) is not None}
     if bool(args.profile) != bool(args.check or args.live):
         parser.error('--check and --live require a named profile')
+    if args.discussion and (not args.adaptive or args.offline not in ('reactive', 'two-route')):
+        parser.error('--discussion requires --adaptive with --offline reactive or two-route')
+    if (args.compact or args.travel_vote) and not args.discussion:
+        parser.error('--compact and --travel-vote require --discussion')
+    if args.adaptive and (not args.offline or args.offline == 'baseline' or args.clock_mode == 'continue'):
+        parser.error('--adaptive requires offline physics with a frozen discussion clock')
     if overrides and args.offline not in ('reactive', 'manual', 'test', 'two-route'):
         parser.error('Physics tuning flags require an offline physics run')
     trial_options = {key: getattr(args, key) for key in ('viable_route', 'first_callout_delay',
-                     'missing_callout', 'suppress_callout', 'follow_flux', 'stop_flux_at_fork')
+                     'missing_callout', 'suppress_callout', 'follow_flux', 'stop_flux_at_fork', 'travel_vote')
                      if getattr(args, key) is not None}
     if args.profile == TWO_ROUTE_PROFILE:
         if not trial_options.pop('viable_route', None):
@@ -221,13 +238,16 @@ def main(argv=None):
         if args.offline == 'two-route':
             trial = Trial(**trial_options)
             defaults = Settings.offline('reactive').model_dump()
-            defaults['max_windows'] = 5
+            defaults['max_windows'] = 10 if args.travel_vote else 5
         else:
             defaults = Settings.offline(args.offline).model_dump()
+        if args.discussion:
+            defaults['phase_timeout_seconds'] = 20.0
         defaults.update(overrides)
         # Offline trials may use additional windows but remain limited at every phase.
         defaults['max_calls'] = defaults['max_windows'] * (defaults['communication_rounds'] + 1) * len(ROLES)
-        return _run(out, args.offline, Settings.model_validate(defaults), None, args.spectate, args.latency, trial=trial)
+        return _run(out, args.offline, Settings.model_validate(defaults), None, args.spectate, args.latency,
+                    trial=trial, adaptive=args.adaptive, discussion=args.discussion, compact=args.compact)
     except KeyboardInterrupt:
         return 130
     except (ConfigError, ValueError, ValidationError, OSError, RuntimeError, KeyError) as exc:

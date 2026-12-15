@@ -9,10 +9,17 @@ import math
 from PIL import Image, ImageColor
 
 from ..protocol import ModelReply, ROLES, Usage
-from ..illustration import CELL, CONSOLE, DECK, DECK_ROW, EXIT, HEAT, LANDMARK_ROW, SHARD, SIZE
+from ..illustration import DECK, DECK_ROW, EXIT, LANDMARK_ROW, SHARD, SIZE
+from ..render import px
+from . import flux_view, pyra_view
 from .observations import VIEWPORT
 
 
+_EXIT_LAMP_EDGE = (98, 110, 123)
+_THERMAL_HEAT = {ImageColor.getrgb(color): heat for heat, color in enumerate(pyra_view._CORE)}
+_THERMAL_DECK = (100, 90, 118)
+_CIRCUIT_IDLE = (103, 126, 142)
+_CIRCUIT_ACTIVE = ImageColor.getrgb(flux_view._CORE)
 _THERMAL_READY = 'The motor is cool enough to reroute.'
 _VENT_READY = 'I will cool it enough to reroute on the first tick.'
 _FEED_READY = 'I can reroute on the first tick.'
@@ -35,19 +42,40 @@ def _read_sensor(observation, hud) -> _Readings:
     with Image.open(BytesIO(observation.image_png)) as im:
         if im.size != SIZE or im.mode != 'RGB':
             raise ValueError('Unsupported sensor image')
+        if role == 'PYRA':
+            return _read_thermal(im, columns)
+        if role == 'FLUX':
+            return _read_circuit(im, columns)
         readings = {im.getpixel((VIEWPORT.x(c * hud['units_per_tile']), LANDMARK_ROW)): c for c in columns}
         gap_center = (terrain['gap_left'] + terrain['gap_right']) // 2
         deck = im.getpixel((VIEWPORT.x(gap_center), DECK_ROW)) == ImageColor.getrgb(DECK)
     exit_column = readings.get(ImageColor.getrgb(EXIT))
-    if role == 'PYRA':
-        for heat, color in enumerate(HEAT):
-            motor = readings.get(ImageColor.getrgb(color))
-            if motor is not None:
-                return _Readings(deck, exit_column, motor, heat)
-    if role == 'FLUX':
-        return _Readings(deck, exit_column, readings.get(ImageColor.getrgb(CONSOLE)),
-                         pickup_column=readings.get(ImageColor.getrgb(CELL)))
     return _Readings(deck, exit_column, pickup_column=readings.get(ImageColor.getrgb(SHARD)))
+
+
+def _read_illustrated_exit(im, columns, far_bank_y):
+    return next((c for c in columns if im.getpixel((px(c), far_bank_y - 53)) == _EXIT_LAMP_EDGE), None)
+
+
+def _read_thermal(im, columns):
+    # Foot tags can cover parts of the deck. Check for the solid deck line in the gap.
+    gap = range(pyra_view._GAP_IN + 1, pyra_view._GAP_OUT)
+    deck = any(im.getpixel((x, pyra_view._LEFT + 1)) == _THERMAL_DECK for x in gap)
+    motor = heat = None
+    for c in columns:
+        color = im.getpixel((px(c), pyra_view._HOT_Y))
+        if color in _THERMAL_HEAT:
+            motor, heat = c, _THERMAL_HEAT[color]
+            break
+    return _Readings(deck, _read_illustrated_exit(im, columns, pyra_view._FAR), motor, heat)
+
+
+def _read_circuit(im, columns):
+    console_colors = [_CIRCUIT_IDLE, _CIRCUIT_ACTIVE]
+    motor = next((c for c in columns if im.getpixel((px(c), flux_view._SOURCE_Y + 3)) in console_colors), None)
+    deck = motor is not None and im.getpixel((px(motor), flux_view._SOURCE_Y + 3)) == _CIRCUIT_ACTIVE
+    cell = next((c for c in columns if im.getpixel((px(c), flux_view._CELL_Y - 16)) == _CIRCUIT_ACTIVE), None)
+    return _Readings(deck, _read_illustrated_exit(im, columns, flux_view._FAR), motor, pickup_column=cell)
 
 
 def _reachable_motor(hud, reading):
@@ -233,6 +261,8 @@ class ReactiveAgent:
             body.update(actions=actions or [_command('WAIT', ticks=1)], notes='')
         elif request.phase in ('broadcast', 'negotiate'):
             body['message'] = _speak(request, hud, reading, actions)
+            if getattr(request, 'experiment', False):
+                body['vote'] = 'continue' if reading.exit_column is not None and reading.deck else 'neutral'
         else:
             raise ValueError('Unknown real-time phase')
         return ModelReply(json.dumps(body, separators=(',', ':')), Usage(0, 0))

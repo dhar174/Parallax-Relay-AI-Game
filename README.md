@@ -8,8 +8,10 @@ robot runs its accepted command sequence from the same simulation tick. See the
 
 New matches use illustrated, role-specific player views in both game drivers.
 SPECTRA sees the optical scene and shard, PYRA sees Thermal Bloom, and FLUX
-sees Circuit Relief. The game uses the spectator's artwork and geometry in
-each player's sampled PNG. Private clues appear only in their owner's feed.
+sees Circuit Relief. Each view uses the sampled room geometry. PYRA sees
+heat blooms and segmented meters against dark terrain. FLUX sees power
+paths and cell signatures against blue relief. Private clues appear only
+in their owner's feed. See the [sensor verification](docs/verification/2026-12-15-restored-sensors.md).
 
 The turn-based baseline runs nine curated rooms through its own match driver.
 Each robot sees a different sensor image, exchanges public messages, and commits

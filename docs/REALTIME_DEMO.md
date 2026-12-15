@@ -37,10 +37,13 @@ or after a match starts the bubbles with the latest available conversation.
 **Public dialogue** and **Room events** show the discussion and physical
 consequences. Use **Choose view → Player inputs** for each role's 850 × 295 PNG
 from the start of the current decision window. All three feeds show the
-platform heights and robot positions from that tick using the main scene's
-artwork. **SPECTRA · Optical** marks the shard. **PYRA · Thermal Bloom**
-shows motor heat as a halo and numbered reading. **FLUX · Circuit Relief**
-shows circuit traces and available energy cells. On a narrow screen, select
+platform heights and robot positions from that tick. **SPECTRA · Optical**
+uses the room artwork and marks the shard. **PYRA · Thermal Bloom** shows
+a numbered meter and heat halo for each motor on a dark purple field.
+**FLUX · Circuit Relief** shows luminous arrows along powered connections
+and battery symbols for available energy cells. In Two Route, CLOSED
+identifies the viable circuit. The bridge supports crossing only after
+power transfer. See the [sensor verification](verification/2026-12-15-restored-sensors.md). On a narrow screen, select
 **Enlarge image** and scroll sideways to inspect the original image.
 
 Live requests pair the PNG with the role's text HUD and discussion context.
@@ -147,6 +150,68 @@ Add `--latency historical --phase-timeout 20` to repeat the nine measured role
 and phase delays from the November 15 turn-based smoke. This offline replay
 uses historical timings to exercise the scheduler. Real-time provider latency
 and the desired quick-play rhythm remain open playtest questions.
+
+## Try adaptive action windows
+
+```bash
+python -m parallax_relay.realtime --offline two-route --adaptive --spectate
+python -m parallax_relay.realtime --offline reactive --adaptive --spectate
+```
+
+Select **Start match**. The green strip below the room reports the last
+completed window and the running total of idle ticks skipped. Choose **Player
+inputs** to see each illustrated view at the actual sample tick. Restart keeps
+adaptive mode and resets the counter. Omit `--adaptive` for the fixed schedule.
+
+After every explicit command, including trailing waits, has elapsed, the team
+can finish a window early. All three robots must be grounded and still for six
+quiet ticks (100 ms at 60 Hz). The window needs a position change from its
+start or a successful interaction. A team that only waits or makes blocked
+attempts uses the whole window. The configured cap still applies in midair.
+Victory stops play immediately and contributes no skipped ticks.
+
+This option works with the frozen discussion clock in offline `two-route`,
+`reactive`, `manual` and `test` sessions. Live profiles, the turn-based
+baseline and `--clock continue` reject it. The fixed-window tick numbers
+in this guide apply when the option is omitted.
+
+## Compare offline discussions
+
+Use the same illustrated views and an adaptive, frozen clock for every arm.
+Try the longer walk in the two-route development room.
+
+```bash
+python -m parallax_relay.realtime --offline two-route --adaptive --discussion public-state --compact --travel-vote neutral --spectate
+```
+
+The strip shows the current team decision and the number of discussions
+skipped. Watch windows 6, 8 and 10. Each takes three fresh commitments
+without a new broadcast. Window 7 shows the mandatory regroup. Restart
+keeps the policy and resets the count. The room still ends at extraction.
+
+- `--discussion every` runs one broadcast and one commitment per window.
+- `--discussion unanimous` requires all three public votes to continue.
+- `--discussion public-state` accepts neutral votes when the shared view
+  shows a safe walk. A regroup vote always wins.
+- `--compact` shortens older HUDs. The current HUD and PNG are unchanged.
+- `--travel-vote continue|neutral|regroup` extends only the two-route fixture
+  to ten windows. SPECTRA takes shorter steps after collection. PYRA casts
+  the specified public vote when the exit opens. Omit this option to play
+  the ordinary room.
+
+Discussion trials require `--adaptive` with offline `two-route` or
+`reactive`. The default trial timeout is 20 seconds per phase. Omit the
+trial flags to retain the original protocol. Live profiles reject them.
+
+To repeat the [six-arm comparison](verification/2026-12-14-phase2c.md),
+supply local directories for successful, recorded Hydrogen Low matches and
+a fresh output path. The script validates both schedules, runs the offline
+fixtures, then writes `comparison.json` next to their journals. It never
+contacts a provider. Keep the journals local.
+
+```bash
+python scripts/compare_discussions.py --span PATH_TO_RAISED_SPAN --routes PATH_TO_TWO_ROUTE --out runs/discussion-comparison
+```
 
 ## Compare offline timing
 
