@@ -1,4 +1,4 @@
-"""Offline shared action-window policies for the two-route physics experiment."""
+"""Shared action-window policies for real-time physics."""
 
 from enum import Enum
 

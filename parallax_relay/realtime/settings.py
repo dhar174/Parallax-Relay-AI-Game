@@ -60,6 +60,17 @@ _LIVE_PROFILES = {
     'dev-bridge-hydrogen-medium-v2': (_V2_SETTINGS, 'gemini-4-hydrogen', 'medium'),
 }
 LIVE_PROFILE_NAMES = tuple(_LIVE_PROFILES)
+COMPARISON_ARMS = {
+    'fixed-full': (False, False),
+    'adaptive-full': (True, False),
+    'adaptive-compact': (True, True),
+}
+
+
+def comparison_options(profile, arm):
+    if profile != TWO_ROUTE_PROFILE or arm not in COMPARISON_ARMS:
+        raise ValueError('Comparison arms require the named Two Route live profile')
+    return COMPARISON_ARMS[arm]
 
 
 class Player(BaseModel):

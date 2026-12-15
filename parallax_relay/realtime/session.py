@@ -23,7 +23,7 @@ from .discussion import POLICIES, public_travel
 from .pacing import Policy, Settlement
 from .physics import EXIT_X, FAR_BANK, TILE, initial_world, step
 from .players import ReactiveAgent
-from .settings import make_live_agents
+from .settings import comparison_options, make_live_agents
 from . import two_route
 from .wire import contract_identity
 
@@ -31,18 +31,23 @@ from .wire import contract_identity
 class Session:
     def __init__(self, out: Path, mode, settings, *, profile=None, paced=True, latency='demo', run_id=None,
                  outer_deadline=None, trial: two_route.Trial | None = None, viable_route: str | None = None,
-                 adaptive: bool = False, discussion=None, compact=False):
+                 adaptive: bool = False, discussion=None, compact=False, comparison_arm=None):
         if mode not in {'reactive', 'manual', 'baseline', 'test', 'live', 'two-route'}:
             raise ValueError('Unknown source')
-        if adaptive and (mode in ('live', 'baseline') or settings.clock_mode != 'freeze'):
+        if comparison_arm is not None:
+            if mode != 'live' or profile is None or adaptive or compact or discussion or trial is not None:
+                raise ValueError('A live comparison arm owns its scheduling and context options')
+            adaptive, compact = comparison_options(profile.name, comparison_arm)
+        elif adaptive and (mode in ('live', 'baseline') or settings.clock_mode != 'freeze'):
             raise ValueError('Adaptive windows require offline physics with a frozen discussion clock')
         if discussion is not None:
             if (discussion not in POLICIES or not adaptive or mode not in ('reactive', 'two-route')
                     or settings.communication_rounds != 1 or settings.window_ticks != 120
                     or settings.max_attempts != 1 or settings.action_points != 8 or settings.max_commands != 4):
                 raise ValueError('Discussion policies require offline adaptive single-broadcast physics')
-        elif compact or (trial and trial.travel_vote):
+        elif comparison_arm is None and (compact or (trial and trial.travel_vote)):
             raise ValueError('Compact context and travel fixtures require a discussion policy')
+        self.comparison_arm = comparison_arm
         self.discussion = discussion
         self.compact = compact
         experiment = {} if not discussion else dict(discussion=discussion, context='compact' if compact else 'current')
@@ -120,6 +125,8 @@ class Session:
             }
         elif self.two_route:
             room_details = {'two_route': initial_config, 'profile': profile.name}
+        comparison = {} if comparison_arm is None else {
+            'comparison_arm': comparison_arm, 'context': 'compact' if compact else 'full'}
         self.journal.private('configuration', version=1, settings=settings.model_dump(), latency=latency,
                              window_policy=self.window_policy.value,
                              room_version=room_version,
@@ -130,7 +137,7 @@ class Session:
                              environment=collect_environment(),
                              players={r: self._source(r) for r in ROLES},
                              rates={r: v.model_dump() for r, v in profile.rates.items()} if profile else {},
-                             **experiment, **room_details)
+                             **experiment, **comparison, **room_details)
 
     def _source(self, role):
         if self.profile:
@@ -336,7 +343,8 @@ class Session:
         phases = FULL_PHASES if self.settings.communication_rounds == 2 else REDUCED_PHASES
         coordinator = Coordinator(agents, self.settings, self.profile.rates if self.profile else {},
                                   self.emit, phases=phases, run_id=self.journal.run_id,
-                                  discussion=self.discussion, compact=self.compact)
+                                  discussion=self.discussion, compact=self.compact,
+                                  measure_requests=self.comparison_arm is not None)
         self._budget = coordinator.budget
         try:
             for window in range(1, self.settings.max_windows + 1):
@@ -407,7 +415,18 @@ class Session:
                 travel = public_travel(actors(self.world), bank, exit_x if self.world.exit_unlocked else None,
                                        self.world.energy, self.world.coolant)
                 return await coordinator.coordinate(observations, window, deadline, travel=travel)
-            return await coordinator.coordinate(observations, window, deadline)
+            if self.comparison_arm is None:
+                return await coordinator.coordinate(observations, window, deadline)
+            started = time.monotonic()
+            try:
+                result = await coordinator.coordinate(observations, window, deadline)
+            except (CoordinationStop, asyncio.CancelledError):
+                self.journal.private('decision_pause', window=window, completed=False,
+                                     seconds=time.monotonic() - started)
+                raise
+            self.journal.private('decision_pause', window=window, completed=True,
+                                 seconds=time.monotonic() - started)
+            return result
         intake = asyncio.create_task(coordinator.coordinate(observations, window, deadline))
         neutral = {role: [] for role in ROLES}
         period = 1 / self.settings.tick_rate

@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from ..budget import Budget
 from ..config import ConfigError
+from ..illustration import feed_identity
 from ..protocol import ROLES
 from .discussion import POLICIES, VOTES
 from .journal import replay
@@ -25,16 +26,22 @@ from .physics import initial_world
 from .recovery import interruption_receipt, save_receipt
 from .server import SpectatorServer, serve
 from . import two_route
-from .settings import LIVE_PROFILE_NAMES, TWO_ROUTE_PROFILE, Settings, describe_profile, load_profile
+from .settings import (COMPARISON_ARMS, LIVE_PROFILE_NAMES, TWO_ROUTE_PROFILE, Settings,
+                       comparison_options, describe_profile, load_profile)
 from .supervise import supervise_command
 from .wire import make_request
 
 
-def check_profile(profile, *, viable_route=None):
+def check_profile(profile, *, viable_route=None, comparison_arm=None):
     """Quote the actual opening broadcast without credentials, clients or calls."""
     data = describe_profile(profile)
     settings = profile.settings
     profile.validate_route(viable_route)
+    if comparison_arm is not None:
+        adaptive, compact = comparison_options(profile.name, comparison_arm)
+        data.update(comparison_arm=comparison_arm, window_policy='settle-6' if adaptive else 'fixed',
+                    context='compact' if compact else 'full', player_feed=feed_identity())
+        data['live_command'] += f' --comparison-arm {comparison_arm}'
     if viable_route:
         world = two_route.initial_world(viable_route)
         data.update(room=two_route.ROOM_NAME, viable_route=viable_route)
@@ -74,11 +81,11 @@ def _parent_control(session, cleanup_seconds):
 
 
 def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *, outer_deadline=None,
-         trial=None, viable_route=None, adaptive=False, discussion=None, compact=False):
+         trial=None, viable_route=None, adaptive=False, discussion=None, compact=False, comparison_arm=None):
     from .session import Session
     session = Session(out, mode, settings, profile=profile, latency=latency,
                       run_id=run_id, outer_deadline=outer_deadline, trial=trial, viable_route=viable_route,
-                      adaptive=adaptive, discussion=discussion, compact=compact)
+                      adaptive=adaptive, discussion=discussion, compact=compact, comparison_arm=comparison_arm)
     print(f'Recording: {out.resolve()}', flush=True)
     if spectate and mode != 'live':
         def new_session():
@@ -124,8 +131,12 @@ def _live_child():
         profile = load_profile(profile_name)
         options = {}
         if routes:
-            route, = routes
+            route, *arms = routes
             options['viable_route'] = route
+            if arms:
+                arm, = arms
+                comparison_options(profile.name, arm)
+                options['comparison_arm'] = arm
         profile.validate_route(options.get('viable_route'))
         deadline = float(deadline_text)
         if not math.isfinite(deadline) or deadline > monotonic() + profile.settings.wall_seconds:
@@ -147,6 +158,8 @@ def main(argv=None):
     mode.add_argument('--live', action='store_true')
     mode.add_argument('--verify-record', type=Path, metavar='DIRECTORY')
     parser.add_argument('--profile', choices=LIVE_PROFILE_NAMES)
+    parser.add_argument('--comparison-arm', choices=COMPARISON_ARMS,
+                        help='Select a bounded Two Route live latency comparison arm.')
     parser.add_argument('--spectate', action='store_true', help='Wait for Start in the interactive loopback viewer.')
     parser.add_argument('--out', type=Path, help='Fresh recording directory.')
     parser.add_argument('--clock', dest='clock_mode', choices=('freeze', 'continue'))
@@ -180,6 +193,8 @@ def main(argv=None):
                 'action_points', 'phase_timeout_seconds', 'communication_rounds') if getattr(args, k) is not None}
     if bool(args.profile) != bool(args.check or args.live):
         parser.error('--check and --live require a named profile')
+    if args.comparison_arm and (args.profile != TWO_ROUTE_PROFILE or not (args.check or args.live)):
+        parser.error('--comparison-arm requires --check or --live with the named Two Route profile')
     if args.discussion and (not args.adaptive or args.offline not in ('reactive', 'two-route')):
         parser.error('--discussion requires --adaptive with --offline reactive or two-route')
     if (args.compact or args.travel_vote) and not args.discussion:
@@ -209,7 +224,8 @@ def main(argv=None):
             print(json.dumps(replay(args.verify_record), indent=2))
             return 0
         if args.check:
-            print(json.dumps(check_profile(load_profile(args.profile), viable_route=args.viable_route), indent=2))
+            print(json.dumps(check_profile(load_profile(args.profile), viable_route=args.viable_route,
+                                           comparison_arm=args.comparison_arm), indent=2))
             return 0
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
         out = args.out or Path('runs') / f'realtime_{stamp}_{uuid4().hex[:8]}'
@@ -223,16 +239,28 @@ def main(argv=None):
                        'raise SystemExit(_live_child())', profile.name, str(deadline), str(out), run_id]
             if args.viable_route:
                 command.append(args.viable_route)
+            if args.comparison_arm:
+                command.append(args.comparison_arm)
             outcome = supervise_command(command, timeout_seconds=profile.settings.wall_seconds,
                                         cleanup_seconds=profile.settings.cleanup_seconds, control_pipe=True,
                                         outer_deadline=deadline)
-            if outcome.status in ('interrupted', 'wall_timeout'):
-                receipt = interruption_receipt(out, run_id, outcome)
+            interrupted = outcome.status in ('interrupted', 'wall_timeout')
+            if interrupted or args.comparison_arm:
+                if interrupted:
+                    receipt = interruption_receipt(out, run_id, outcome)
+                else:
+                    receipt = dict(version=1, run_id=run_id, supervisor_stop_reason=outcome.status,
+                                   exit_code=outcome.exit_code, child_exit_code=outcome.child_exit_code)
+                if args.comparison_arm:
+                    receipt.update(comparison_arm=args.comparison_arm, viable_route=args.viable_route,
+                                   wall_seconds=monotonic() - (deadline - profile.settings.wall_seconds))
                 try:
                     saved = str(save_receipt(out, receipt).resolve())
                 except OSError:
                     saved = None
                 print(json.dumps({'supervision': receipt, 'receipt_file': saved}, ensure_ascii=True), flush=True)
+                if args.comparison_arm and saved is None and outcome.exit_code == 0:
+                    return 2
             return outcome.exit_code
         trial = None
         if args.offline == 'two-route':

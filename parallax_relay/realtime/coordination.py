@@ -49,7 +49,8 @@ class Coordinator:
     """
 
     def __init__(self, agents, settings, rates, emit, *, clock=time.monotonic,
-                 sleep=asyncio.sleep, phases=FULL_PHASES, run_id=None, discussion=None, compact=False):
+                 sleep=asyncio.sleep, phases=FULL_PHASES, run_id=None, discussion=None, compact=False,
+                 measure_requests=False):
         if set(agents) != set(ROLES):
             raise ValueError('Coordinator requires the three active roles')
         if tuple(phases) not in (FULL_PHASES, REDUCED_PHASES):
@@ -58,6 +59,7 @@ class Coordinator:
             raise ValueError('Discussion trials require a single broadcast')
         self.discussion = Discussion(discussion) if discussion is not None else None
         self.compact = compact
+        self.measure_requests = measure_requests or self.discussion is not None
         self._public_votes = ()
         self.agents = dict(agents)
         self.settings = settings
@@ -255,7 +257,7 @@ class Coordinator:
             ) for role in ROLES
         }
         try:
-            if self.discussion:
+            if self.measure_requests:
                 for role, request in requests.items():
                     self._emit('request_size', window=window, phase=phase, role=role,
                                prompt_bytes=len(request.prompt_text().encode()),

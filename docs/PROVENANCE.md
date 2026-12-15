@@ -51,6 +51,17 @@ Older records can omit these fields. Recover starts from the recorded
 schedule, since early finishes change the next observation tick. Only
 `settled` windows contribute to the spectator's skipped-tick total.
 
+Bounded Two Route live comparisons add `comparison_arm` and `context`
+to the private configuration. The `decision_pause` row measures elapsed
+coordination for one window, including a completion flag. Private
+`request_size` rows record prompt and image bytes. Existing phase, attempt,
+pacing and budget records retain their meanings. The supervisor writes a
+sibling receipt for every comparison arm, with the arm, route, and wall
+time from launch through cleanup. Interrupted comparisons also retain the
+available accounting and journal checkpoint. Keep those receipts with the
+recording. The [comparison report](REALTIME_DEMO.md#prepare-the-two-route-latency-comparison)
+uses only verified, comparable completed runs for timing deltas.
+
 Two-route v2 recordings include the `two-route-physics-v1` room identity and the
 initial circuit selection in the private simulation's initial row. Replay uses
 this selection to reconstruct the starting world. Raised Span recordings use
