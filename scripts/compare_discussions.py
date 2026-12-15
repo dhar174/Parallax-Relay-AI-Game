@@ -15,7 +15,7 @@ from parallax_relay.realtime.coordination import REDUCED_PHASES
 from parallax_relay.realtime.journal import replay
 from parallax_relay.realtime.session import Session
 from parallax_relay.realtime.settings import Settings, TWO_ROUTE_PROFILE, load_profile
-from parallax_relay.realtime.two_route import ROOM_VERSION, Trial
+from parallax_relay.realtime.two_route import MISSED_BROADCAST_WINDOW, ROOM_VERSION, Trial
 
 
 ARMS = [('every', False), ('every', True), ('unanimous', False),
@@ -104,7 +104,7 @@ def project(timings, schedule):
 
 
 def simulate(folder, trial, policy, compact):
-    windows = 7 if not trial else 10 if trial.travel_vote else 5
+    windows = 7 if not trial else 10 if trial.extended_walk else 5
     settings = Settings(max_windows=windows, max_calls=windows * 6, communication_rounds=1,
                         max_estimated_cost_usd=None)
     session = Session(folder, 'two-route' if trial else 'reactive', settings, paced=False,
@@ -122,6 +122,9 @@ def simulate(folder, trial, policy, compact):
     schedule = [(e['window'], e['phase']) for e in events if e['kind'] == 'phase_closed']
     sizes = [r['data'] for r in private if r['kind'] == 'request_size']
     attempts = [r['data'] for r in private if r['kind'] == 'attempt']
+    failures = [(a['window'], a['phase'], a['role'], a['status']) for a in attempts if a['status'] != 'ok']
+    expected_failures = ([(MISSED_BROADCAST_WINDOW, 'broadcast', 'FLUX', 'timeout')]
+                         if trial and trial.travel_checkpoints else [])
     budget, = [r['data']['summary'] for r in private if r['kind'] == 'budget']
     require(budget['calls_started'] == budget['calls_reserved_total'] == len(attempts)
             and budget['reserved_calls'] == 0, 'Unexpected phase reservation')
@@ -129,7 +132,7 @@ def simulate(folder, trial, policy, compact):
             and result['completed'] and verified['state'] == events[-1]['world']
             and len(starts) == len(decisions) == result['window']
             and all(s['starts'] == dict.fromkeys(ROLES, s['sample_tick'] + 1) for s in starts)
-            and all(a['status'] == 'ok' for a in attempts)
+            and failures == expected_failures
             and len(sizes) == len(attempts) == 3 * len(schedule)
             and schedule == [(d['window'], phase) for d in decisions
                              for phase in (('commit',) if d['skipped'] else REDUCED_PHASES)],

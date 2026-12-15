@@ -19,6 +19,7 @@ from parallax_relay.realtime.session import Session
 from parallax_relay.realtime.settings import Settings
 from parallax_relay.realtime.wire import contract_identity, parse
 from scripts.compare_discussions import project, simulate
+from scripts.compare_regroup_checkpoints import check_checkpoints
 
 
 TRAVEL = Travel(256, 2, 1)
@@ -73,7 +74,11 @@ class SafetyTests(unittest.TestCase):
             for options in ('--live --profile dev-bridge-live-v1 --discussion every',
                             '--offline test --adaptive --discussion unanimous',
                             '--offline reactive --compact', '--offline two-route --travel-vote continue',
-                            '--offline two-route --discussion public-state'):
+                            '--offline two-route --discussion public-state',
+                            '--offline two-route --travel-checkpoints',
+                            '--offline two-route --adaptive --discussion unanimous --travel-vote regroup --travel-checkpoints',
+                            '--offline reactive --adaptive --discussion unanimous --travel-checkpoints',
+                            '--live --profile dev-two-route-hydrogen-v1 --viable-route right --travel-checkpoints'):
                 with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
                     main([*options.split(), '--out', str(path)])
                 self.assertEqual(error.exception.code, 2)
@@ -106,6 +111,39 @@ class SafetyTests(unittest.TestCase):
             self.assertEqual(compact['skipped'], [6, 8, 10])
             self.assertEqual(control['calls'] - compact['calls'], 9)
             self.assertLess(compact['prompt_bytes'], control['prompt_bytes'])
+
+
+class CheckpointTests(unittest.TestCase):
+    def test_private_cue_and_missed_broadcast_force_regroup_on_long_walk(self):
+        with TemporaryDirectory() as d:
+            trial = two_route.Trial('right', 0, travel_checkpoints=True)
+            for policy, skipped, calls in [('every', [], 60), ('unanimous', [6], 57),
+                                           ('public-state', [6, 10], 54)]:
+                with self.subTest(policy=policy):
+                    folder = Path(d) / policy
+                    result, _, evidence = simulate(folder, trial, policy, False)
+                    if policy == 'every':
+                        baseline = evidence
+                    self.assertEqual(evidence, baseline)
+                    self.assertEqual(result['skipped'], skipped)
+                    self.assertEqual(result['calls'], calls)
+                    outcomes = check_checkpoints(folder, result, evidence[0])
+                    self.assertEqual([row['discussed_next'] for row in outcomes],
+                                     [True, True, policy != 'public-state'])
+
+    def test_private_cue_does_not_change_images_or_other_observations(self):
+        world = two_route.initial_world('right')
+        world.powered_route = 'right'
+        world.shard_collected = world.bridge_powered = True
+        window = two_route.REGROUP_CUE_WINDOW
+        for role in ROLES:
+            plain = two_route.observe(world, role, window, settings=Settings())
+            trial = two_route.observe(world, role, window, settings=Settings(), travel_checkpoints=True)
+            self.assertEqual(plain.image_png, trial.image_png)
+            expected = plain.hud
+            if role == 'PYRA':
+                expected['your_feedback']['thermal_self_check'] = 'review'
+            self.assertEqual(trial.hud, expected)
 
 
 class Agent:

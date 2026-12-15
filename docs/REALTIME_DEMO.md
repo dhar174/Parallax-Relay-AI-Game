@@ -214,6 +214,31 @@ contacts a provider. Keep the journals local.
 python scripts/compare_discussions.py --span PATH_TO_RAISED_SPAN --routes PATH_TO_TWO_ROUTE --out runs/discussion-comparison
 ```
 
+### Test the regroup checkpoints
+
+Both circuits support a ten-window traversal fixture with a private PYRA
+cue in window 7, a simulated FLUX broadcast timeout in window 8, and a
+neutral PYRA vote in window 9. The cue adds a field to PYRA's offline HUD.
+The standard sensor images and route geometry are used.
+
+```bash
+python -m parallax_relay.realtime --offline two-route --viable-route right --adaptive --discussion public-state --travel-checkpoints --spectate
+python scripts/compare_regroup_checkpoints.py --out runs/regroup-comparison
+```
+
+In the spectator, window 7 regroups after a routine skip, window 8 honors
+PYRA's request and window 9 regroups after the missing FLUX reply. Window 10
+can skip with public-state continuation. Unanimous continuation needs three
+affirmative votes and broadcasts again. Replace `public-state` with
+`unanimous` or `every` to see the same walk under the other policy.
+
+The comparison includes a quiet walk and a walk with checkpoints on each
+circuit, both with full history. It verifies the released votes, matching
+observations, shared starts, physics replay and extraction. Pass both
+`--left-timings` and `--right-timings` with verified live recordings to
+project decision time from past phase durations. The comparison runs
+offline and keeps its journals under the requested output directory.
+
 ## Compare offline timing
 
 Use a twenty-second phase timeout to give slower broadcasts time to land when

@@ -12,6 +12,7 @@ from ..illustration import (
     CONSOLE, EXIT, FLUX_POSITION, Mark, POSITION_ROW, SENSOR_FORMATS, SHARD, SIZE, render_player_view,
 )
 from ..protocol import ModelReply, Observation, ROLES, Usage
+from ..providers import ProviderError
 from . import flux_view, pyra_view
 from . import physics as p
 from .sensor_art import Field
@@ -29,6 +30,9 @@ MOTOR_REACH = p.TILE // 2
 DEFAULT_ROUTE = 'left'
 MISSING_CALLOUT_POLICIES = ('guess-left', 'hold-one-window')
 START_OFFSETS = dict(zip(ROLES, (-p.HALF_WIDTH, 0, p.HALF_WIDTH)))
+REGROUP_CUE_WINDOW = 7
+MISSED_BROADCAST_WINDOW = 8
+NEUTRAL_VOTE_WINDOW = 9
 
 
 @dataclass(frozen=True)
@@ -75,8 +79,15 @@ class Trial:
     follow_flux: bool = False
     stop_flux_at_fork: bool = False
     travel_vote: str | None = None
+    travel_checkpoints: bool = False
+
+    @property
+    def extended_walk(self) -> bool:
+        return self.travel_checkpoints or self.travel_vote is not None
 
     def __post_init__(self):
+        if self.travel_checkpoints and self.travel_vote is not None:
+            raise ValueError('Select checkpoints or a constant travel vote')
         if self.travel_vote is not None and self.travel_vote not in VOTES:
             raise ValueError('Invalid travel fixture vote')
         if self.viable_route not in ROUTES:
@@ -203,7 +214,8 @@ def _player_image(world: TwoRouteWorld, role: str, window: int) -> bytes:
                               decks=decks, actors=actors(world), marks=marks)
 
 
-def observe(world: TwoRouteWorld, role: str, window: int, *, settings=None, consequences=()) -> Observation:
+def observe(world: TwoRouteWorld, role: str, window: int, *, settings=None, consequences=(),
+            travel_checkpoints=False) -> Observation:
     robot = world.robots[role]
     hud = {
         'schema': 'two-route-hud-v1', 'role': role, 'window': window, 'sample_tick': world.tick,
@@ -240,6 +252,8 @@ def observe(world: TwoRouteWorld, role: str, window: int, *, settings=None, cons
             'your_feedback': {'recent_consequences': _recent_consequences(
                 consequences, role, world.tick, surfaces=_SURFACES)},
         })
+        if travel_checkpoints and role == 'PYRA' and window == REGROUP_CUE_WINDOW and world.exit_unlocked:
+            hud['your_feedback']['thermal_self_check'] = 'review'
         hud['self'].update(vx=robot.vx, vy=robot.vy, facing=robot.facing)
         for name, route in ROUTES.items():
             hud['routes'][name].update(bank=[route.bank.left, route.bank.right, route.bank.top],
@@ -336,7 +350,7 @@ class TrialAgent:
 
     def __init__(self, role: str, *, first_callout_delay: float, missing_callout: str,
                  suppress_callout: bool, paced: bool, follow_flux: bool = False,
-                 stop_flux_at_fork: bool = False, travel_vote=None):
+                 stop_flux_at_fork: bool = False, travel_vote=None, travel_checkpoints=False):
         self.role = role
         self.first_callout_delay = first_callout_delay
         self.missing_callout = missing_callout
@@ -345,10 +359,15 @@ class TrialAgent:
         self.follow_flux = follow_flux
         self.stop_flux_at_fork = stop_flux_at_fork
         self.travel_vote = travel_vote
+        self.travel_checkpoints = travel_checkpoints
 
     async def respond(self, request) -> ModelReply:
         if request.role != self.role:
             raise ValueError('Request assigned to a different player')
+        if (self.travel_checkpoints and request.phase == 'broadcast' and self.role == 'FLUX'
+                and request.window == MISSED_BROADCAST_WINDOW):
+            # Exercise the normal timeout path without sending or waiting on a request.
+            raise ProviderError('timeout', retryable=True)
         delay = 0.15 if self.paced else 0.0
         if (self.role == 'FLUX' and request.phase == 'broadcast' and request.window == 1
                 and not self.suppress_callout):
@@ -360,7 +379,7 @@ class TrialAgent:
         if request.phase == 'commit':
             actions = [] if self.role == 'FLUX' and self.stop_flux_at_fork else _plan(
                 request, circuit, self.missing_callout, self.follow_flux)
-            if self.travel_vote and self.role == 'SPECTRA' and actions:
+            if (self.travel_vote or self.travel_checkpoints) and self.role == 'SPECTRA' and actions:
                 # The development fixture lands beside the shard, then takes
                 # short walks to expose repeated safe scheduling opportunities.
                 if actions[0]['jump_at'] is not None:
@@ -380,6 +399,12 @@ class TrialAgent:
             body['vote'] = 'neutral'
             if request.observation.hud['exit_unlocked']:
                 body['vote'] = self.travel_vote if self.role == 'PYRA' and self.travel_vote else 'continue'
+                if self.travel_checkpoints and self.role == 'PYRA':
+                    feedback = request.observation.hud['your_feedback']
+                    if feedback.get('thermal_self_check') == 'review':
+                        body['vote'] = 'regroup'
+                    elif request.window == NEUTRAL_VOTE_WINDOW:
+                        body['vote'] = 'neutral'
         return ModelReply(json.dumps(body), Usage(0, 0))
 
     async def close(self):
