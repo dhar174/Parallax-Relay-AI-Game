@@ -3,30 +3,25 @@
 import json
 
 from ..protocol import Observation, ROLES
-from ..render import DX, X0, render_png
+from ..illustration import (
+    Actor, CELL, CIRCUIT_ROW, CLOSED, CONSOLE, DECK, DECK_ROW, EXIT, HEAT, Mark, OPEN,
+    SENSOR_FORMATS, SHARD, Viewport, render_player_view,
+)
 from ..rooms import get_room
-from ..state import Robot as SchematicRobot, WorldState
 from . import physics
-from .flux_view import CircuitSample, render_circuit_relief
-from .pyra_view import ThermalSample, render_thermal_bloom
+from .flux_view import CircuitSample
+from .pyra_view import ThermalSample
 from .wire import ACTION_COST, MAX_COMMANDS, MAX_RUN_TICKS, RUN_TICKS_PER_POINT
 
 
 HUD_VERSION = 'realtime-hud-v2'
 _SCHEMATIC = get_room('split_span')
-_SENSORS = {
-    'SPECTRA': ('optical-schematic-v1', 'The TURN label names the window. The flat floor '
-                'shows horizontal layout. Read the numbered columns and the marked memory shard.'),
-    'PYRA': ('thermal-bloom-v1', 'Read motor heat from the numbered meter and halo. '
-             'The continuous deck line across the gap shows the powered bridge.'),
-    'FLUX': ('circuit-relief-v1', 'The circle near the gap marks the reroute console. The bright arrowed '
-             'trace marks a powered bridge. The battery symbol marks the optional energy cell.'),
+VIEWPORT = Viewport(physics.LEFT_EDGE, physics.RIGHT_EDGE)
+_SENSOR_GUIDES = {
+    'SPECTRA': 'The illustrated optical view marks your memory shard.',
+    'PYRA': 'Read motor heat from the numbered thermal meter and halo.',
+    'FLUX': 'The circuit panel marks the motor and the optional energy cell. A powered bridge is labeled ON.',
 }
-_ILLUSTRATED_GUIDE = (
-    f' S, P and F mark the robots at the nearest columns. Native image x={X0} is column 0 '
-    f'and each column adds {DX} pixels to the right. Teammate heights are schematic. '
-    'The far-bank exit lamp lights when unlocked.'
-)
 _GOALS = {
     'SPECTRA': 'Recover the memory shard that your optical sensor marks.',
     'PYRA': 'Read the thermal ring and vent the motor when it needs cooling.',
@@ -92,18 +87,39 @@ def sample_pyra_thermal(world: physics.World) -> ThermalSample:
                          world.bridge_powered, world.exit_unlocked)
 
 
+def surface(solid):
+    return solid.left, solid.right, solid.top
+
+
+def actors(world):
+    return tuple(Actor(role, robot.x, robot.y, robot.facing, robot.pose)
+                 for role in ROLES for robot in (world.robots[role],))
+
+
 def _image(world: physics.World, role: str, window: int) -> bytes:
+    exit_prop = 'exit-open' if world.exit_unlocked else 'exit-closed'
+    traces = ()
+    marks = [
+        Mark(physics.EXIT_X, physics.BANK_HEIGHT, 'Exit', EXIT, exit_prop),
+        Mark(physics.MOTOR_X, 0, '', CONSOLE, 'motor-console'),
+    ]
+    if world.bridge_powered:
+        marks.append(Mark((physics.GAP_LEFT + physics.GAP_RIGHT) // 2, physics.DECK.top,
+                          'Bridge deck', DECK, row=DECK_ROW))
+    if role == 'SPECTRA' and not world.shard_collected:
+        marks.append(Mark(physics.SHARD_X, physics.BANK_HEIGHT + 45, 'Shard', SHARD, 'memory-shard'))
     if role == 'PYRA':
-        return render_thermal_bloom(sample_pyra_thermal(world))
+        marks.append(Mark(physics.MOTOR_X, 0, f'Heat {world.heat}', HEAT[world.heat], heat=world.heat))
     if role == 'FLUX':
-        return render_circuit_relief(sample_flux_circuit(world))
-    robots = {name: SchematicRobot(name, column) for name, column in zip(ROLES, _schematic_columns(world))}
-    schematic = WorldState(
-        turn=window, robots=robots, room=_SCHEMATIC,
-        bridge_extended=world.bridge_powered, exit_unlocked=world.exit_unlocked,
-        shard_collected=world.shard_collected,
-    )
-    return render_png(schematic, role)
+        traces = ((physics.MOTOR_X, physics.GAP_RIGHT, CLOSED if world.bridge_powered else OPEN),)
+        marks.append(Mark(physics.MOTOR_X, 0, 'Console', CONSOLE))
+        marks.append(Mark(physics.MOTOR_X, 0, 'Bridge ON' if world.bridge_powered else 'Bridge OFF',
+                          CLOSED if world.bridge_powered else OPEN, row=CIRCUIT_ROW))
+        if not world.cell_collected:
+            marks.append(Mark(physics.CELL_X, physics.BANK_HEIGHT + 30, 'Energy cell', CELL, 'energy-cell'))
+    return render_player_view(role, window, world.tick, VIEWPORT, banks=tuple(map(surface, physics.BANKS)),
+                              decks=(surface(physics.DECK),) if world.bridge_powered else (),
+                              actors=actors(world), marks=marks, traces=traces)
 
 
 def observe(world: physics.World, role: str, window: int, settings, *, consequences=()) -> Observation:
@@ -118,15 +134,12 @@ def observe(world: physics.World, role: str, window: int, settings, *, consequen
     else:
         feedback = {'coolant_available': world.coolant >= physics.VENT_COOLANT}
     feedback['recent_consequences'] = _recent_consequences(consequences, role, world.tick)
-    sensor_format, legend = _SENSORS[role]
-    if role != 'SPECTRA':
-        legend += _ILLUSTRATED_GUIDE
     hud = {
         'schema': HUD_VERSION, 'role': role, 'window': window, 'sample_tick': world.tick,
-        'sensor_format': sensor_format,
-        'schematic': legend + ' Robot columns round upward at ties and clip at the ends. '
-                     'The horizontal error is at most half a tile within the playable centers. '
-                     'Use this HUD for exact own height, motion and ground support.',
+        'sensor_format': SENSOR_FORMATS[role],
+        'schematic': _SENSOR_GUIDES[role] + ' S, P and F locate the robots. '
+                     'Platform heights and robot poses are drawn at the sampled tick. '
+                     'Use the HUD for exact own height, motion and ground support.',
         'units_per_tile': physics.TILE,
         'coordinates': 'x is the foot center and y is sole height, positive upward. '
                        'Positions and distances use subunits. Velocities use subunits per tick.',

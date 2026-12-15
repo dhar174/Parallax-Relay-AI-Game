@@ -182,7 +182,7 @@
       "git_blob": "27b84407f49db4324b1bb4bdc6d321263d82704b"
     },
     {
-      "local": "animations/sheets/flux-idle.png",
+      "local": "../../../parallax_relay/art/animations/sheets/flux-idle.png",
       "source_path": "tools/spectator/artwork/light-review/animations/sheets/flux-idle.png",
       "commit": "017870ff1dc942473a23d14106160bbc16d11cc1",
       "git_blob": "78c6f75edb5260eb225392506c256b8fd92fc2e1"
@@ -194,7 +194,7 @@
       "git_blob": "bf292b701736d6c8fbeabe7e9132251bc997a766"
     },
     {
-      "local": "animations/sheets/pyra-idle.png",
+      "local": "../../../parallax_relay/art/animations/sheets/pyra-idle.png",
       "source_path": "tools/spectator/artwork/light-review/animations/sheets/pyra-idle.png",
       "commit": "017870ff1dc942473a23d14106160bbc16d11cc1",
       "git_blob": "4f00ccbabefb7e3305da359bf7dd060d8d5b33e5"
@@ -206,7 +206,7 @@
       "git_blob": "9d2fe43eb177afc2dc05daebc1df3411a7eb719d"
     },
     {
-      "local": "animations/sheets/spectra-idle.png",
+      "local": "../../../parallax_relay/art/animations/sheets/spectra-idle.png",
       "source_path": "tools/spectator/artwork/light-review/animations/sheets/spectra-idle.png",
       "commit": "017870ff1dc942473a23d14106160bbc16d11cc1",
       "git_blob": "36330d790d07d44e9e14e0058368720ace11cfde"
@@ -242,31 +242,31 @@
       "git_blob": "45e734bb176e75091aa01be4253549ddb9ecac03"
     },
     {
-      "local": "bridge.png",
+      "local": "../../../parallax_relay/art/bridge.png",
       "source_path": "tools/spectator/artwork/light-review/bridge.png",
       "commit": "b2d4f250ff150f23a39ada1a780effd1b644b69a",
       "git_blob": "b829f3cbe43ee900d7791d7f183b3668d5dbd106"
     },
     {
-      "local": "energy-cell.png",
+      "local": "../../../parallax_relay/art/energy-cell.png",
       "source_path": "tools/spectator/artwork/light-review/energy-cell.png",
       "commit": "b2d4f250ff150f23a39ada1a780effd1b644b69a",
       "git_blob": "bd6e8db33f08f72bc54563c202bb20e3b82fb12f"
     },
     {
-      "local": "exit-closed.png",
+      "local": "../../../parallax_relay/art/exit-closed.png",
       "source_path": "tools/spectator/artwork/light-review/exit-closed.png",
       "commit": "b2d4f250ff150f23a39ada1a780effd1b644b69a",
       "git_blob": "737574afc3a117a7cc30c68551b9b133e1b76411"
     },
     {
-      "local": "exit-open.png",
+      "local": "../../../parallax_relay/art/exit-open.png",
       "source_path": "tools/spectator/artwork/light-review/exit-open.png",
       "commit": "b2d4f250ff150f23a39ada1a780effd1b644b69a",
       "git_blob": "baae0d1dcb08071072d7cfb3457dba27e6856fec"
     },
     {
-      "local": "floor.png",
+      "local": "../../../parallax_relay/art/floor.png",
       "source_path": "tools/spectator/artwork/light-review/floor.png",
       "commit": "b2d4f250ff150f23a39ada1a780effd1b644b69a",
       "git_blob": "858f6b1e3448ba928ac3f12cc66c65124d8bea25"
@@ -278,13 +278,13 @@
       "git_blob": "dc54cf3add8644a48105c485863cae88101627a6"
     },
     {
-      "local": "memory-shard.png",
+      "local": "../../../parallax_relay/art/memory-shard.png",
       "source_path": "tools/spectator/artwork/light-review/memory-shard.png",
       "commit": "b2d4f250ff150f23a39ada1a780effd1b644b69a",
       "git_blob": "a0b313a7a5e96b5ad9d52e6295d853dbec8f8dd4"
     },
     {
-      "local": "motor-console.png",
+      "local": "../../../parallax_relay/art/motor-console.png",
       "source_path": "tools/spectator/artwork/light-review/motor-console.png",
       "commit": "b2d4f250ff150f23a39ada1a780effd1b644b69a",
       "git_blob": "faa7b779d15b550266d5cff1b3566a049d15ab65"
@@ -296,7 +296,7 @@
       "git_blob": "e15c1fcc3ae5b87cdf63c3e2f1f69854248abd3c"
     },
     {
-      "local": "room-background.png",
+      "local": "../../../parallax_relay/art/room-background.png",
       "source_path": "tools/spectator/artwork/light-review/room-background.png",
       "commit": "b2d4f250ff150f23a39ada1a780effd1b644b69a",
       "git_blob": "df989c64d1d5884f2a2d250768047da4f6812c40"

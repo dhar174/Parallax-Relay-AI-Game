@@ -71,7 +71,7 @@ async function screenshot(page, name) {
   await writeFile(join(output, `${name}.json`), JSON.stringify(receipt, null, 2));
 }
 
-test('two-route live viewer uses schematic feeds and keeps launcher ownership', async t => {
+test('two-route live viewer uses illustrated feeds and keeps launcher ownership', async t => {
   const origin = await server(t, 'two-route');
   const page = await pageFor(t, origin, {width: 1280, height: 800});
   // Replay the offline server's room and status as a launcher-owned match.
@@ -89,7 +89,7 @@ test('two-route live viewer uses schematic feeds and keeps launcher ownership', 
   await page.locator('#scene-heading').filter({hasText: 'Two-route development room'}).waitFor();
   assert.equal(await page.locator('#source').textContent(), 'Live model run');
   assert.match(await page.locator('#terrain-description').textContent(), /Two bridges/);
-  assert.match(await page.locator('#sensor-select option[value=FLUX]').textContent(), /Circuit feed/);
+  assert.match(await page.locator('#sensor-select option[value=FLUX]').textContent(), /Circuit Relief/);
   assert.equal(await page.locator('#start').isDisabled(), true);
 });
 
@@ -179,7 +179,7 @@ test('reactive spectator waits for Start and runs multiple real windows', {timeo
   const picker = page.locator('#sensor-select');
   assert.equal(await picker.locator('optgroup').getAttribute('label'), 'Player inputs');
   assert.deepEqual(await picker.locator('optgroup option').allTextContents(),
-    ['SPECTRA · Optical feed', 'PYRA · Thermal Bloom', 'FLUX · Circuit Relief']);
+    ['SPECTRA · Optical', 'PYRA · Thermal Bloom', 'FLUX · Circuit Relief']);
   const sensorImage = page.locator('#sensor-image:visible');
   await page.setViewportSize({width: 390, height: 800});
   for (const [role, title, capture] of [
@@ -225,8 +225,8 @@ test('reactive spectator waits for Start and runs multiple real windows', {timeo
   }
   await picker.selectOption('SPECTRA');
   await sensorImage.waitFor();
-  assert.match(await sensorImage.getAttribute('alt'), /SPECTRA Optical feed player input/);
-  assert.equal(await page.locator('#sensor-details').isVisible(), false);
+  assert.match(await sensorImage.getAttribute('alt'), /SPECTRA Optical player input/);
+  assert.equal(await page.locator('#sensor-details').isVisible(), true);
   await page.setViewportSize({width: 1280, height: 800});
   await page.locator('#sensor-select').selectOption('SPECTATOR');
   await screenshot(page, 'reactive-complete');
@@ -385,7 +385,7 @@ test('baseline launcher waits for Start and publishes a real fixture resolution'
   const page = await pageFor(t, origin, {width:1280, height:800});
   await page.locator('#connection').filter({hasText: /^Connected$/}).waitFor();
   assert.deepEqual(await page.locator('#sensor-select optgroup option').allTextContents(),
-    ['SPECTRA · Optical feed', 'PYRA · Thermal feed', 'FLUX · Circuit feed']);
+    ['SPECTRA · Optical', 'PYRA · Thermal Bloom', 'FLUX · Circuit Relief']);
   const before = await events(page);
   await page.waitForTimeout(500);
   assert.equal((await events(page)).filter(event => event.kind === 'window_started').length, 0);

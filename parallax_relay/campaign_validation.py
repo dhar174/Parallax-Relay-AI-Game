@@ -13,7 +13,7 @@ from .config import Rates
 from .protocol import Usage
 from .protocol import ROLES
 from .providers import provider_contract
-from .provenance import _SourceInfo, _Fingerprint, _EnvironmentValue, _SchemaValue, _RoomValue, _RoomValueV3, _APIContract, canonical_hash
+from .provenance import _SourceInfo, _Fingerprint, _EnvironmentValue, _SchemaValue, _RoomValue, _RoomValueV3, _APIContract, _PlayerFeedValue, canonical_hash
 from .exploratory import is_exploratory, profile_analysis
 
 TRIAL_STOPS = frozenset({'victory','defeat','turn_limit','call_budget','spend_budget','provider_error',
@@ -147,6 +147,8 @@ def validate_frozen(value,spec,*,version=2):
         if not isinstance(inputs,dict) or not {'prompt','schemas','room'}<=set(inputs):raise ValueError('Missing input identity')
         fingerprints={k:_Fingerprint.model_validate(inputs[k]) for k in ('prompt','schemas','room')}
         _SchemaValue.model_validate(fingerprints['schemas'].value)
+        if 'player_feed' in inputs:
+            _PlayerFeedValue.model_validate(_Fingerprint.model_validate(inputs['player_feed']).value)
         (_RoomValueV3 if fingerprints['schemas'].value['request_format_version']==3 else _RoomValue).model_validate(fingerprints['room'].value)
         notice=CONDITIONS[arm].notice();schema=fingerprints['schemas'].value
         if (type(schema['request_format_version']) is not int or schema['request_format_version']!=(3 if version==2 else 2) or json.dumps(schema['request_structure'].get('condition_notice'),sort_keys=True)!=json.dumps(notice,sort_keys=True) or

@@ -64,6 +64,7 @@ class Recorder:
         self.manifest['settings'] = settings.model_dump()
         self.manifest['room']=settings.room_id
         self.manifest['provenance'] = self._provenance.snapshot()
+        self.manifest['player_feed'] = self.manifest['provenance']['inputs']['player_feed']['value']
         self._json('manifest.json', self.manifest)
 
     def end_match(self, result):

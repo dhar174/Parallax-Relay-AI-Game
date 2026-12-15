@@ -10,24 +10,18 @@ from pathlib import Path
 from threading import Lock
 from typing import Protocol
 
+from ..illustration import RUNTIME_ART_FILES, runtime_art_bytes
 from ..protocol import MAX_REPLY_CHARS, ROLES, _unique_object
 
 
 ASSET_ROOT = Path(__file__).resolve().parents[2] / 'tools' / 'realtime_spectator'
 WEB_FILES = {'index.html', 'app.js', 'manual.js', 'presentation.js', 'scene.js', 'style.css'}
-ART_FILES = {
-    'room-background.png', 'floor.png', 'bridge.png', 'motor-console.png',
-    'memory-shard.png', 'energy-cell.png', 'exit-open.png', 'exit-closed.png',
-    'animations/manifest.json',
-    *(f'{role.lower()}-idle.png' for role in ROLES),
-    *(f'animations/sheets/{role.lower()}-{pose}.png'
-      for role in ROLES for pose in ('idle', 'walk', 'jump')),
-}
+ART_FILES = RUNTIME_ART_FILES | {'animations/manifest.json', *(f'{role.lower()}-idle.png' for role in ROLES)}
 MEDIA_TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript',
                '.css': 'text/css', '.png': 'image/png', '.json': 'application/json'}
 PUBLIC_STATUS_FIELDS = ('mode', 'room_version', 'status', 'run_id', 'window_ticks', 'action_points')
 OFFLINE_MODES = {'reactive', 'manual', 'baseline', 'test', 'two-route'}
-_ILLUSTRATED_FEEDS = {'FLUX': 'circuit-relief', 'PYRA': 'thermal-bloom'}
+_ILLUSTRATED_FEEDS = {'FLUX': 'circuit-relief', 'PYRA': 'thermal-bloom', 'SPECTRA': 'optical'}
 
 
 class SpectatorSession(Protocol):
@@ -226,6 +220,14 @@ class SpectatorHandler(BaseHTTPRequestHandler):
             relative = 'web/index.html'
         elif route in WEB_FILES:
             relative = 'web/' + route
+        elif route.startswith('art/') and route[4:] in RUNTIME_ART_FILES:
+            try:
+                body = runtime_art_bytes(route[4:])
+            except (OSError, ValueError, RuntimeError):
+                self._error(404, 'Not found.')
+                return
+            self._send(200, body, 'image/png')
+            return
         elif route.startswith('art/') and route[4:] in ART_FILES:
             relative = route
         else:

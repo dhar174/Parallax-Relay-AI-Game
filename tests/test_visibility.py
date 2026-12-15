@@ -1,6 +1,11 @@
 import copy
 import unittest
 from parallax_relay.state import initial_world, public_hud
+from io import BytesIO
+from PIL import Image
+from parallax_relay.illustration import SENSOR_FORMATS, SIZE
+from parallax_relay.observations import observe
+from parallax_relay.rooms import rooms
 from parallax_relay.render import render_png
 
 
@@ -34,3 +39,20 @@ class VisibilityTests(unittest.TestCase):
         for role in ('PYRA', 'SPECTRA'):
             self.assertEqual(render_png(a, role), render_png(b, role))
         self.assertNotEqual(render_png(a, 'FLUX'), render_png(b, 'FLUX'))
+
+
+class IllustratedCatalogTests(unittest.TestCase):
+    def test_each_catalog_room_builds_three_illustrated_role_inputs(self):
+        for room in rooms():
+            with self.subTest(room=room.id):
+                world = initial_world(room.id)
+                feeds = {role: observe(world, role) for role in SENSOR_FORMATS}
+                self.assertEqual(len({feed.image_png for feed in feeds.values()}), 3)
+                for role, feed in feeds.items():
+                    self.assertEqual(feed.hud['sensor_format'], SENSOR_FORMATS[role])
+                    with Image.open(BytesIO(feed.image_png)) as image:
+                        self.assertEqual((image.format, image.size), ('PNG', SIZE))
+                bridge = next(iter(world.motor_heats))
+                world.motor_heats[bridge] = (world.motor_heats[bridge] + 1) % 5
+                for role, feed in feeds.items():
+                    self.assertEqual(observe(world, role).image_png == feed.image_png, role != 'PYRA')

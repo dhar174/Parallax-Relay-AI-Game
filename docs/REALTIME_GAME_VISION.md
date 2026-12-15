@@ -19,7 +19,9 @@ room.
 Preserve the approved light visual direction and the three recognizable little
 robot characters as the basis for future graphics. The artwork still needs touch-ups;
 develop jump and landing frames from those designs without treating frames as final.
-Future spectator graphics must not overwrite the current model-facing sensor images.
+New matches use the approved artwork for illustrated player inputs. Each feed
+renders the shared scene from the sampled state and includes its own role's
+clues. Treat changes to model-facing graphics as changes to evaluation inputs.
 
 The spectator goal is to follow a live running game, with public dialogue bubbles
 above the robots' heads showing their coordination. Eventual text-to-speech is

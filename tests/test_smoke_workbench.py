@@ -51,6 +51,16 @@ class SmokeWorkbenchTests(unittest.TestCase):
                     self.assertEqual(runtime_fingerprint(root), original)
                     path.write_bytes(content)
 
+    def test_runtime_player_art_changes_companion_fingerprint(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            art = root / 'parallax_relay/art/bridge.png'
+            art.parent.mkdir(parents=True)
+            art.write_bytes(b'version A\r\n')
+            first = runtime_fingerprint(root)
+            art.write_bytes(b'version A\n')
+            self.assertNotEqual(runtime_fingerprint(root), first)
+
     def test_missing_smoke_files_produce_a_mismatch_without_a_traceback(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

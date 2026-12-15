@@ -11,8 +11,13 @@ The real-time launcher writes a versioned local journal with its own run ID and
 monotonic event sequence. `events.jsonl` contains the spectator projection,
 including dialogue, phase transitions and committed simulation samples.
 `feeds/` contains the exact input PNGs sampled for each role and window. With
-`realtime-player-v3`, these are the SPECTRA optical schematic, PYRA Thermal
-Bloom, and FLUX Circuit Relief. The private `role_observation` row records the
+`realtime-player-v4`, all three feeds use the illustrated platform view. New
+real-time configuration rows and new turn-based manifests record the
+`player_feed` format and the SHA-256 digest of the art used for model inputs.
+The same feed identity is fingerprinted in new turn-based campaign and run
+inputs. The host loads one immutable artwork snapshot per process and uses its
+bytes for the digest, rendering, and spectator assets. Restart the game process
+to load edits to the artwork. The private `role_observation` row records the
 HUD's `sensor_format` and an `image_sha256` of the PNG bytes. Earlier rows can
 omit these fields. The physics verifier checks the schedule and state hashes.
 The offline HTTP tests compare the PNGs and HUDs to the serialized requests.
@@ -30,8 +35,8 @@ the original starting world when the room field is absent.
 The public match event and spectator status identify the room by `room_version`.
 A provider-backed two-route match retains mode `live`. Its private configuration
 records the profile name, two-route version and circuit selection, and archives
-the `two-route-player-v1` rules and schema digests. Each role observation records
-the `two-route-hud-v2` HUD and schematic PNG digest. The initial simulation row
+the `two-route-player-v2` rules and schema digests. Each role observation records
+the `two-route-hud-v2` HUD and illustrated PNG digest. The initial simulation row
 uses the same room identity as the offline room.
 The private offline two-route configuration records the opening `missing_callout`
 policy and the `suppress_callout`, `follow_flux`, and `stop_flux_at_fork`

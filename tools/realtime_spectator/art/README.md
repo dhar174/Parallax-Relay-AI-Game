@@ -1,6 +1,6 @@
 # Real-time spectator art
 
-The spectator uses the three robots from the approved light direction board. Each robot has an idle, a walk and four physics-selected jump poses. Runtime images are local PNGs. The development room's transport serves its scenery and atlas files. [Direction board](animations/references/light-direction.png) · [Runtime manifest](animations/manifest.json)
+The spectator uses the three robots from the approved light direction board. Each robot has an idle, a walk and four physics-selected jump poses. The shared scenery and runtime atlases live in the game package under `parallax_relay/art`. The development room's transport serves its scenery and atlas files. [Direction board](animations/references/light-direction.png) · [Runtime manifest](animations/manifest.json)
 
 ## Registration and playback
 

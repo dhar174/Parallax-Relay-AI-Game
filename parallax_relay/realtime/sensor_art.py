@@ -2,16 +2,16 @@
 
 from functools import lru_cache
 from itertools import product
-from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+from ..illustration import ART
 from ..protocol import ROLES
 from ..render import H, W, px
 from . import physics
 
 
-_SHEETS = Path(__file__).resolve().parents[2] / 'tools/realtime_spectator/art/animations/sheets'
+_SHEETS = ART / 'animations' / 'sheets'
 _TAG_SHIFTS = tuple(product((0, -22, 22), (0, -28, 28, -56, 56, -84, 84, -112, 112)))
 
 

@@ -78,7 +78,7 @@ function setReady(role, disposition) {
   ready.title = words(disposition);
 }
 
-const illustratedFeeds = {FLUX: 'Circuit Relief', PYRA: 'Thermal Bloom'};
+const illustratedFeeds = {SPECTRA: 'Optical', PYRA: 'Thermal Bloom', FLUX: 'Circuit Relief'};
 
 function configure(data) {
   if (typeof data.mode === 'string') mode = data.mode;
@@ -88,7 +88,7 @@ function configure(data) {
   for (const option of picker.options) {
     const role = option.value;
     if (!ROLES.includes(role)) continue;
-    const name = !scene.baseline && !twoRoute && illustratedFeeds[role] || roleNames[role] + ' feed';
+    const name = illustratedFeeds[role] || roleNames[role] + ' feed';
     option.textContent = role + ' · ' + name;
   }
   setText('terrain-description', twoRoute ? 'Two bridges lead from the starting island to raised banks. FLUX can read which circuit is closed.' :
@@ -173,7 +173,7 @@ function resizeSensorImage(enlarged) {
 
 async function showFeed() {
   const role = byId('sensor-select').value;
-  const illustration = !scene.baseline && !twoRoute && illustratedFeeds[role];
+  const illustration = illustratedFeeds[role];
   const spectator = role === 'SPECTATOR';
   byId('stage-viewport').hidden = byId('stage-controls').hidden = !spectator;
   byId('room-guide').hidden = !spectator;
