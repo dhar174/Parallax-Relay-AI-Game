@@ -5,6 +5,7 @@ from functools import lru_cache
 import hashlib
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
 
 from PIL import Image, ImageDraw, ImageOps
 
@@ -14,6 +15,8 @@ SIZE = (850, 295)
 UNIT = 256
 FLOOR = 196
 LANDMARK_ROW = 248
+DECK_ROW = 263
+SCENE_BOTTOM = 217
 CIRCUIT_ROW = 275
 POSITION_ROW = 225
 FORMAT = 'illustrated-platform-v1'
@@ -28,6 +31,7 @@ FLUX_POSITION = (0, 101, 87)
 CLOSED = '#137e68'
 OPEN = '#677078'
 EXIT = '#52458e'
+DECK = '#375779'
 SHARD = '#b049aa'
 CELL = '#187e75'
 CONSOLE = '#80511f'
@@ -95,19 +99,58 @@ _RUNTIME_ART_PATHS = (
 RUNTIME_ART_FILES = frozenset(_RUNTIME_ART_PATHS)
 
 
-@lru_cache(maxsize=1)
-def art_digest():
-    """Fail before play if any required artwork is missing, and bind its version."""
+_ART_LOCK = Lock()
+
+
+def _read_runtime_art(directory):
+    base = directory.resolve()
     digest = hashlib.sha256()
+    files = {}
     for name in _RUNTIME_ART_PATHS:
+        path = (base / name).resolve(strict=True)
+        if not path.is_relative_to(base) or not path.is_file():
+            raise OSError(f'Invalid runtime artwork: {name}')
+        payload = path.read_bytes()
+        with Image.open(BytesIO(payload)) as image:
+            if image.format != 'PNG':
+                raise ValueError(f'Invalid runtime artwork: {name}')
+            image.verify()
+        files[name] = payload
         digest.update(name.encode())
-        digest.update(hashlib.sha256((ART / name).read_bytes()).digest())
-    return digest.hexdigest()
+        digest.update(hashlib.sha256(payload).digest())
+    return digest.hexdigest(), files
+
+
+@lru_cache(maxsize=1)
+def _load_runtime_art():
+    return _read_runtime_art(ART)
+
+
+def validate_runtime_art(directory):
+    """Read the required artwork at this location without using the render cache."""
+    _read_runtime_art(directory)
+
+
+def art_digest():
+    """Initialize and identify the process's immutable runtime artwork."""
+    with _ART_LOCK:
+        return _load_runtime_art()[0]
+
+
+def runtime_art_bytes(name):
+    """Serve an allowlisted file from the same snapshot the renderer decodes."""
+    with _ART_LOCK:
+        return _load_runtime_art()[1][name]
+
+
+def feed_identity():
+    return {'format': FORMAT, 'art_sha256': art_digest()}
 
 
 @lru_cache(maxsize=32)
 def _art(path):
-    with Image.open(path) as source:
+    payload = runtime_art_bytes(path.relative_to(ART).as_posix())
+    with Image.open(BytesIO(payload)) as source:
         return source.convert('RGBA')
 
 
@@ -156,18 +199,32 @@ def _draw_actor(image, viewport, actor, tick):
     x, y = viewport.x(actor.x), viewport.y(actor.y)
     image.alpha_composite(_frame(actor.role, action, frame, actor.facing, size),
                           (x - size // 2, y - round(size * 239 / 256)))
+    return x, y - size
+
+
+def _actor_labels(image, viewport, actors, tick, viewer):
+    groups = {}
+    below = []
+    for actor in sorted(actors, key=lambda item: item.role == viewer):
+        if viewport.y(actor.y) >= SCENE_BOTTOM:
+            below.append(actor.role)
+        else:
+            anchor = _draw_actor(image, viewport, actor, tick)
+            groups.setdefault(anchor, []).append(actor.role)
     draw = ImageDraw.Draw(image)
-    draw.text((x, y - size), actor.role[0], fill=ROLE_COLORS[actor.role],
-              anchor='ms', font_size=13, stroke_width=2, stroke_fill='#fbf3df')
+    for (x, y), roles in groups.items():
+        draw.text((x, max(y, 53)), ' '.join(r[0] for r in sorted(roles)), fill='#263939',
+                  anchor='ms', font_size=13, stroke_width=2, stroke_fill='#fbf3df')
+    return tuple(role for role in ROLES if role in below)
 
 
-def render_player_view(role, window, tick, viewport, *, banks, decks, actors, marks, traces=()):
+def render_player_view(role, window, tick, viewport, *, banks, decks, actors, marks, traces=(), turn_based=False):
     return _render(role, window, tick, viewport, tuple(banks), tuple(decks), tuple(actors), tuple(marks),
-                   tuple(traces))
+                   tuple(traces), turn_based)
 
 
 @lru_cache(maxsize=96)
-def _render(role, window, tick, viewport, banks, decks, actors, marks, traces):
+def _render(role, window, tick, viewport, banks, decks, actors, marks, traces, turn_based):
     """Compose only data already projected for this role, with no world-state access."""
     if role not in SENSOR_FORMATS or tuple(actor.role for actor in actors) != ROLES or not banks:
         raise ValueError('A player scene needs public terrain and all three robot poses')
@@ -198,23 +255,34 @@ def _render(role, window, tick, viewport, banks, decks, actors, marks, traces):
         draw.line((a, y - 9, a, y, b, y), fill=color, width=3)
         draw.ellipse((b - 3, y - 3, b + 3, y + 3), fill=color)
 
-    # Draw the observing robot last at shared foot positions.
-    for actor in sorted(actors, key=lambda actor: actor.role == role):
-        _draw_actor(image, viewport, actor, tick)
+    below = _actor_labels(image, viewport, actors, tick, role)
 
     draw = ImageDraw.Draw(image)
     draw.rectangle((0, 0, SIZE[0] - 1, 36), fill='#fbf4e5')
     draw.text((18, 18), f'{role}   /   {SENSOR_NAMES[role]}',
               fill=ROLE_COLORS[role], anchor='lm', font_size=18)
-    draw.text((SIZE[0] - 18, 18), f'Window {window}  ·  Tick {tick}',
+    caption = f'Turn {tick}' if turn_based else f'Window {window}  ·  Tick {tick}'
+    draw.text((SIZE[0] - 18, 18), caption,
               fill='#263939', anchor='rm', font_size=15)
-    draw.rectangle((0, POSITION_ROW - 8, SIZE[0] - 1, SIZE[1] - 1), fill='#f8f1df')
+    if below:
+        draw.text((SIZE[0] // 2, 18), 'Below view: ' + ', '.join(below), fill='#923b2c',
+                  anchor='mm', font_size=13)
+
+    draw.rectangle((0, SCENE_BOTTOM, SIZE[0] - 1, SIZE[1] - 1), fill='#f8f1df')
     draw.line((38, POSITION_ROW + 3, SIZE[0] - 38, POSITION_ROW + 3), fill='#c2b89e')
-    for index, actor in enumerate(actors):
+    positions = {}
+    for actor in actors:
         x = viewport.x(actor.x)
-        y = POSITION_ROW + 3 + 6 * (index - 2)
-        draw.text((x, y), actor.role[0], fill=ROLE_COLORS[actor.role], anchor='ms', font_size=10)
-        draw.point((x, y), fill=ROLE_COLORS[actor.role])
+        positions.setdefault(x, []).append(actor.role[0])
+    for x, initials in positions.items():
+        draw.text((x, POSITION_ROW + 1), ' '.join(initials), fill='#263939', anchor='ms', font_size=11)
+    # Keep the exact FLUX foot coordinate visible on the ruler for the follow fixture.
+    flux = actors[ROLES.index('FLUX')]
+    if 'FLUX' not in below:
+        draw.point((viewport.x(flux.x), POSITION_ROW + 3), fill=ROLE_COLORS['FLUX'])
+    for col in range(-(-viewport.left // UNIT), viewport.right // UNIT + 1):
+        x = viewport.x(col * UNIT)
+        draw.text((x, SIZE[1] - 7), str(col), fill='#493c28', anchor='mm', font_size=10)
     for mark in marks:
         x = viewport.x(mark.x)
         if mark.label:

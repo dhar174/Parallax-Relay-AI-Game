@@ -15,6 +15,7 @@ OUTPUT = ROOT / "build" / "workbench" / "dist"
 sys.path.insert(0, str(ROOT))
 
 from parallax_relay.config import GameConfig, load_config
+from parallax_relay.illustration import validate_runtime_art
 from parallax_relay.state import PRIVATE_GOALS
 from parallax_relay.rooms import rooms
 from scripts.live_smoke import load_profile
@@ -26,6 +27,7 @@ def write_json(path: Path, value) -> None:
 
 
 def build(output: Path = OUTPUT) -> Path:
+    validate_runtime_art(ROOT / "parallax_relay" / "art")
     if output.exists():
         shutil.rmtree(output)
     shutil.copytree(SITE / "web", output)

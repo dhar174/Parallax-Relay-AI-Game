@@ -3,10 +3,14 @@
 import hashlib
 import json
 import unittest
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from pathlib import Path
+from io import BytesIO
 
 from PIL import Image, ImageOps
 
+from parallax_relay import illustration
 from parallax_relay.illustration import ART as RUNTIME_ART
 
 
@@ -96,6 +100,24 @@ class RealtimeArtTests(unittest.TestCase):
                 with Image.open(ANIMATIONS / "previews" / f"{role.lower()}-{size}.png") as contact:
                     self.assertEqual(contact.format, "PNG")
                     self.assertGreater(contact.width, 6 * (60 if size == "gameplay" else 250))
+
+    def test_digest_and_lazy_decode_share_a_snapshot(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            name = 'exit-open.png'
+            asset = root / name
+            original = (RUNTIME_ART / name).read_bytes()
+            asset.write_bytes(original)
+            illustration._load_runtime_art.cache_clear()
+            self.addCleanup(illustration._load_runtime_art.cache_clear)
+            with (patch.object(illustration, 'ART', root),
+                  patch.object(illustration, '_RUNTIME_ART_PATHS', (name,))):
+                identity = illustration.art_digest()
+                asset.write_bytes((RUNTIME_ART / 'exit-closed.png').read_bytes())
+                self.assertEqual(illustration.art_digest(), identity)
+                self.assertEqual(illustration.runtime_art_bytes(name), original)
+                with Image.open(BytesIO(original)) as expected:
+                    self.assertEqual(illustration._art(asset).tobytes(), expected.convert('RGBA').tobytes())
 
     def test_walk_rig_has_alternating_support_and_real_master_hand_masks(self):
         clip = self.clips["SPECTRA", "walk"]

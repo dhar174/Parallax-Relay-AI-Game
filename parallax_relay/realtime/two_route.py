@@ -152,9 +152,9 @@ def initial_world(viable_route: str) -> TwoRouteWorld:
 
 
 _LEGENDS = {
-    'FLUX': 'The green CLOSED circuit can power its bridge. The other circuit is open.',
+    'FLUX': 'CLOSED shows which circuit can be powered. A circuit trace does not support movement.',
     'PYRA': 'The numbered thermal readings show the heat of each motor.',
-    'SPECTRA': 'The gold diamonds show the memory shards on the raised banks.',
+    'SPECTRA': 'Purple crystals labeled Shard mark the remaining memory shards.',
 }
 _OBJECTIVES = {
     'FLUX': 'Read your circuit, announce the viable route, then power it after PYRA vents its motor.',
@@ -190,7 +190,8 @@ def observe(world: TwoRouteWorld, role: str, window: int, *, settings=None, cons
     robot = world.robots[role]
     hud = {
         'schema': 'two-route-hud-v1', 'role': role, 'window': window, 'sample_tick': world.tick,
-        'sensor_format': SENSOR_FORMATS[role], 'schematic': _LEGENDS[role],
+        'sensor_format': SENSOR_FORMATS[role], 'schematic': _LEGENDS[role] + ' S, P and F mark robot positions. '
+                     'Only the drawn bridge deck on powered_route supports crossing a gap.',
         'self': {'x': robot.x, 'y': robot.y, 'grounded': robot.grounded},
         'powered_route': world.powered_route,
         'routes': {name: {'motor': route.motor, 'lip': route.lip, 'exit': route.exit}
@@ -206,7 +207,6 @@ def observe(world: TwoRouteWorld, role: str, window: int, *, settings=None, cons
     if settings is not None:
         hud.update({
             'schema': TWO_ROUTE_HUD,
-            'schematic': _LEGENDS[role] + ' S, P and F mark robot columns. A thick line is a powered deck.',
             'units_per_tile': p.TILE,
             'coordinates': 'Foot center x increases right, sole height y increases up. Distances in subunits, '
                            'drive and velocities in subunits per tick. Terrain arrays are [left, right, top].',
@@ -235,7 +235,8 @@ def sensor_description(world: TwoRouteWorld, role: str) -> str:
         return f'The {world.viable_route} circuit is closed.'
     if role == 'PYRA':
         return 'Motor heat: ' + ', '.join(f'{route} {heat}' for route, heat in world.motor_heat.items()) + '.'
-    return 'Optical schematic with the left and right shard sites.'
+    sides = [name for name in ROUTES if not (world.powered_route == name and world.shard_collected)]
+    return 'Optical scene. Remaining shard sites: ' + ' and '.join(sides) + '.'
 
 
 def _read_circuit(observation: Observation, routes: dict) -> str:

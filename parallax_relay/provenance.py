@@ -158,6 +158,7 @@ def input_identities(initial_snapshot: dict, settings: MatchSettings | None = No
     settings=settings or MatchSettings()
     condition = resolve_condition(settings)
     room=get_room(settings.room_id)
+    from .illustration import feed_identity
     from .room_certificates import certificate_hash
     request = protocol.AgentRequest(protocol.Observation('SPECTRA', 0, '{}', b''), 'commit',
                                     include_image=condition.include_image, condition=condition.name)
@@ -171,6 +172,7 @@ def input_identities(initial_snapshot: dict, settings: MatchSettings | None = No
                       'commit': protocol.CommitReply.model_json_schema()},
             'max_reply_chars': protocol.MAX_REPLY_CHARS,
         }),
+        'player_feed': _fingerprint(feed_identity()),
         'room': _fingerprint({
             'id':room.id,'version':room.version,'definition':room.model_dump(mode='json'),
             'catalog_sha256':catalog_identity()['sha256'],'certificate_sha256':certificate_hash(room.id),
@@ -517,6 +519,11 @@ class _RequestStructure(_RecordModel):
     format_repair: str
 
 
+class _PlayerFeedValue(_RecordModel):
+    format: str = Field(pattern=r'^[a-z][a-z0-9-]{0,63}$')
+    art_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
 class _SchemaValue(_RecordModel):
     request_format_version: int = Field(ge=1)
     request_structure: _RequestStructure
@@ -650,6 +657,8 @@ class ProvenanceRecord(_RecordModel):
             if not isinstance(self.inputs['prompt'].value, str):
                 raise ValueError('Invalid prompt identity')
             _SchemaValue.model_validate(self.inputs['schemas'].value)
+            if 'player_feed' in self.inputs:
+                _PlayerFeedValue.model_validate(self.inputs['player_feed'].value)
             (_RoomValueV3 if self.schema_version==3 else _RoomValue).model_validate(self.inputs['room'].value)
             if self.schema_version==3 and self.execution is not None and execution.settings['room_id']!=self.inputs['room'].value['id']:
                 raise ValueError('Execution room mismatch')

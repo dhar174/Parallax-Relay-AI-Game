@@ -14,7 +14,10 @@ including dialogue, phase transitions and committed simulation samples.
 `realtime-player-v4`, all three feeds use the illustrated platform view. New
 real-time configuration rows and new turn-based manifests record the
 `player_feed` format and the SHA-256 digest of the art used for model inputs.
-The private `role_observation` row records the
+The same feed identity is fingerprinted in new turn-based campaign and run
+inputs. The host loads one immutable artwork snapshot per process and uses its
+bytes for the digest, rendering, and spectator assets. Restart the game process
+to load edits to the artwork. The private `role_observation` row records the
 HUD's `sensor_format` and an `image_sha256` of the PNG bytes. Earlier rows can
 omit these fields. The physics verifier checks the schedule and state hashes.
 The offline HTTP tests compare the PNGs and HUDs to the serialized requests.

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from .illustration import FORMAT, art_digest
 from .render import render_png
 from .provenance import ProvenanceContext, RunProvenance
 
@@ -64,8 +63,8 @@ class Recorder:
         self._provenance.begin(settings, rates, initial_snapshot)
         self.manifest['settings'] = settings.model_dump()
         self.manifest['room']=settings.room_id
-        self.manifest['player_feed'] = {'format': FORMAT, 'art_sha256': art_digest()}
         self.manifest['provenance'] = self._provenance.snapshot()
+        self.manifest['player_feed'] = self.manifest['provenance']['inputs']['player_feed']['value']
         self._json('manifest.json', self.manifest)
 
     def end_match(self, result):

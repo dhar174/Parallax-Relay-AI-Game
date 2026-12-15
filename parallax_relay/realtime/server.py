@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Protocol
 
-from ..illustration import ART as RUNTIME_ART, RUNTIME_ART_FILES
+from ..illustration import RUNTIME_ART_FILES, runtime_art_bytes
 from ..protocol import MAX_REPLY_CHARS, ROLES, _unique_object
 
 
@@ -216,21 +216,26 @@ class SpectatorHandler(BaseHTTPRequestHandler):
             self._send(204, b'', 'image/x-icon')
             return
         route = self.path[1:] if self.path.startswith('/') else ''
-        directory = ASSET_ROOT
         if self.path == '/':
             relative = 'web/index.html'
         elif route in WEB_FILES:
             relative = 'web/' + route
         elif route.startswith('art/') and route[4:] in RUNTIME_ART_FILES:
-            directory, relative = RUNTIME_ART, route[4:]
+            try:
+                body = runtime_art_bytes(route[4:])
+            except (OSError, ValueError, RuntimeError):
+                self._error(404, 'Not found.')
+                return
+            self._send(200, body, 'image/png')
+            return
         elif route.startswith('art/') and route[4:] in ART_FILES:
             relative = route
         else:
             self._error(404, 'Not found.')
             return
         try:
-            target = (directory / relative).resolve(strict=True)
-            if not target.is_relative_to(directory.resolve()) or not target.is_file():
+            target = (ASSET_ROOT / relative).resolve(strict=True)
+            if not target.is_relative_to(ASSET_ROOT.resolve()) or not target.is_file():
                 raise FileNotFoundError
             body = target.read_bytes()
         except (OSError, ValueError, RuntimeError):

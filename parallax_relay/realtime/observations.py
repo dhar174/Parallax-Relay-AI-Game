@@ -4,7 +4,7 @@ import json
 
 from ..protocol import Observation, ROLES
 from ..illustration import (
-    Actor, CELL, CIRCUIT_ROW, CLOSED, CONSOLE, EXIT, HEAT, Mark, OPEN,
+    Actor, CELL, CIRCUIT_ROW, CLOSED, CONSOLE, DECK, DECK_ROW, EXIT, HEAT, Mark, OPEN,
     SENSOR_FORMATS, SHARD, Viewport, render_player_view,
 )
 from ..rooms import get_room
@@ -103,6 +103,9 @@ def _image(world: physics.World, role: str, window: int) -> bytes:
         Mark(physics.EXIT_X, physics.BANK_HEIGHT, 'Exit', EXIT, exit_prop),
         Mark(physics.MOTOR_X, 0, '', CONSOLE, 'motor-console'),
     ]
+    if world.bridge_powered:
+        marks.append(Mark((physics.GAP_LEFT + physics.GAP_RIGHT) // 2, physics.DECK.top,
+                          'Bridge deck', DECK, row=DECK_ROW))
     if role == 'SPECTRA' and not world.shard_collected:
         marks.append(Mark(physics.SHARD_X, physics.BANK_HEIGHT + 45, 'Shard', SHARD, 'memory-shard'))
     if role == 'PYRA':
@@ -137,7 +140,6 @@ def observe(world: physics.World, role: str, window: int, settings, *, consequen
         'schematic': _SENSOR_GUIDES[role] + ' S, P and F locate the robots. '
                      'Platform heights and robot poses are drawn at the sampled tick. '
                      'Use the HUD for exact own height, motion and ground support.',
-        'bridge_powered': world.bridge_powered,
         'units_per_tile': physics.TILE,
         'coordinates': 'x is the foot center and y is sole height, positive upward. '
                        'Positions and distances use subunits. Velocities use subunits per tick.',

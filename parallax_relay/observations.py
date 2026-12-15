@@ -51,5 +51,5 @@ def observe(world: WorldState, role: str) -> Observation:
                      for cell in room.cells if cell not in world.collected_cells)
     actors = tuple(Actor(name, world.robots[name].x * UNIT) for name in ROLES)
     image = render_player_view(role, world.turn + 1, world.turn, viewport,
-                               banks=tuple(_banks(room.width, gaps)), decks=decks, actors=actors, marks=marks, traces=traces)
+                               banks=tuple(_banks(room.width, gaps)), decks=decks, actors=actors, marks=marks, traces=traces, turn_based=True)
     return Observation(role, world.turn, json.dumps(hud, sort_keys=True), image)

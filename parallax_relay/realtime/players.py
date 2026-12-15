@@ -9,7 +9,7 @@ import math
 from PIL import Image, ImageColor
 
 from ..protocol import ModelReply, ROLES, Usage
-from ..illustration import CELL, CONSOLE, EXIT, HEAT, LANDMARK_ROW, SHARD, SIZE
+from ..illustration import CELL, CONSOLE, DECK, DECK_ROW, EXIT, HEAT, LANDMARK_ROW, SHARD, SIZE
 from .observations import VIEWPORT
 
 
@@ -36,7 +36,8 @@ def _read_sensor(observation, hud) -> _Readings:
         if im.size != SIZE or im.mode != 'RGB':
             raise ValueError('Unsupported sensor image')
         readings = {im.getpixel((VIEWPORT.x(c * hud['units_per_tile']), LANDMARK_ROW)): c for c in columns}
-    deck = hud['bridge_powered']
+        gap_center = (terrain['gap_left'] + terrain['gap_right']) // 2
+        deck = im.getpixel((VIEWPORT.x(gap_center), DECK_ROW)) == ImageColor.getrgb(DECK)
     exit_column = readings.get(ImageColor.getrgb(EXIT))
     if role == 'PYRA':
         for heat, color in enumerate(HEAT):
