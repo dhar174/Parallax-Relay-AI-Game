@@ -39,12 +39,14 @@ The powered side becomes visible to everyone once power transfers. The host
 publishes one broadcast phase before sealed commitment. No local controller
 chooses or corrects the models' actions.
 
-The offline [adaptive schedule](REALTIME_DEMO.md#try-adaptive-action-windows)
-treats the advertised window length as a cap. The host can discard implicit
+The [adaptive schedule](REALTIME_DEMO.md#try-adaptive-action-windows) used
+offline and by the opt-in Two Route live comparison arms treats the advertised window length as a cap. The host can discard implicit
 neutral padding after six quiet ticks once all commands have elapsed and the
 team has settled with progress. Explicit waits retain their full duration.
 All players start together and share the next sample tick. Command validation,
-observation privacy, phase barriers and the live schedule are unchanged.
+observation privacy and phase barriers apply to every comparison arm.
+All live comparison arms broadcast and commit each window with the standard
+Two Route request and reply schemas.
 
 The [offline discussion trial](REALTIME_DEMO.md#compare-offline-discussions)
 adds `-discussion-v1` to the room contract. Two-route trials use the v2 HUD.

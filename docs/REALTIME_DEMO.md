@@ -171,8 +171,9 @@ attempts uses the whole window. The configured cap still applies in midair.
 Victory stops play immediately and contributes no skipped ticks.
 
 This option works with the frozen discussion clock in offline `two-route`,
-`reactive`, `manual` and `test` sessions. Live profiles, the turn-based
-baseline and `--clock continue` reject it. The fixed-window tick numbers
+`reactive`, `manual` and `test` sessions. Use a [comparison arm](#prepare-the-two-route-latency-comparison)
+for supervised Two Route runs. The offline flag remains limited to frozen
+physics sessions. The fixed-window tick numbers
 in this guide apply when the option is omitted.
 
 ## Compare offline discussions
@@ -327,6 +328,57 @@ were $0.10 and $0.50 for [Luna](https://developers.openai.com/api/docs/models/gp
 and $1.50 and $7.50 for [Hydrogen](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen).
 The [offline transport regression](../tests/test_realtime_two_route_live.py)
 uses synthetic replies for both circuits. It tests wiring and replay only.
+
+## Prepare the Two Route latency comparison
+
+Use the same clean checkout, circuit, model assignments, reasoning settings,
+and illustrated feeds for all three arms in a block. The profile keeps five
+windows, 30 attempts with zero retries, 20 seconds per phase, and 240 seconds
+plus up to five seconds of cleanup. The $1 per-match local estimate includes
+phase reservations. Provider billing can differ.
+
+| Arm | Action window | History |
+|---|---|---|
+| fixed-full | Fixed 120 ticks | Full |
+| adaptive-full | Six quiet ticks after settlement, with a 120-tick cap | Full |
+| adaptive-compact | Six quiet ticks after settlement, with a 120-tick cap | Compact |
+
+All three arms broadcast and commit every window. Comparing the first two
+isolates action scheduling. Comparing the last two isolates the reduction
+to older HUDs. The spectator shows the active pacing and saved player inputs.
+
+Run these checks for each circuit and confirm the roster, feed, limits, and
+opening reservation. They need no credentials and start zero calls.
+
+```bash
+python -m parallax_relay.realtime --check --profile dev-two-route-hydrogen-v1 --viable-route right --comparison-arm fixed-full
+python -m parallax_relay.realtime --check --profile dev-two-route-hydrogen-v1 --viable-route right --comparison-arm adaptive-full
+python -m parallax_relay.realtime --check --profile dev-two-route-hydrogen-v1 --viable-route right --comparison-arm adaptive-compact
+```
+
+For Phase 2C.9, revalidate provider access and rates and obtain live-run
+approval before using the printed commands. The proposed pilot runs one block
+per circuit, serially, with fresh destinations such as
+`runs/pilot/right/fixed-full` and `runs/pilot/left/fixed-full`. Six matches allow up to 180
+attempts and $6 in aggregate local estimates. Each command launches a single
+match. Keep each sibling supervision receipt with its recording.
+
+Generate a local JSON report with one recording per arm for the same circuit.
+
+```bash
+python scripts/report_latency_comparison.py --fixed-full runs/pilot/right/fixed-full --adaptive-full runs/pilot/right/adaptive-full --adaptive-compact runs/pilot/right/adaptive-compact
+```
+
+A decision pause starts when the coordinator receives the three sampled inputs
+and ends when it returns or stops. Count each broadcast and commitment phase
+once. The report separately shows per-role response latency and barrier
+waiting, total and mean decision pause, simulated and skipped ticks, match and
+supervisor wall time, attempts, timeouts, estimated cost and progress through
+extraction. The report can show available measurements from stopped runs and
+uses JSON null for unavailable measurements. It computes timing deltas only where
+both arms have matching configurations, a clean source revision and verified
+extraction. A smaller pause matters alongside preserved cooperation, successful
+milestones and completion. A 25% reduction in mean pause is a pilot target.
 
 ## Verify a physics recording
 
