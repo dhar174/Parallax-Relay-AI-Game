@@ -202,6 +202,35 @@ def _draw_actor(image, viewport, actor, tick):
     return x, y - size
 
 
+def _place_role_labels(draw, groups, *, scene):
+    """Keep text readable while leaders retain each group's true location."""
+    font_size, stroke = (13, 2) if scene else (11, 1)
+    step = 18 if scene else 22
+    low, high = (37, SCENE_BOTTOM) if scene else (SCENE_BOTTOM - 3, POSITION_ROW + 4)
+    placed = []
+    for (x, y), initials in sorted(groups.items()):
+        label = ' '.join(initials)
+        for delta in (0, -step, step, -2 * step, 2 * step, -3 * step, 3 * step):
+            position = (x, y + delta) if scene else (x + delta, y)
+            box = draw.textbbox(position, label, anchor='ms', font_size=font_size, stroke_width=stroke)
+            left, top, right, bottom = box
+            if not (2 <= left and right <= SIZE[0] - 2 and low <= top and bottom <= high):
+                continue
+            if any(left < other[2] + 2 and right > other[0] - 2
+                   and top < other[3] + 2 and bottom > other[1] - 2
+                   for _, _, _, other in placed):
+                continue
+            placed.append(((x, y), position, label, box))
+            break
+
+    for origin, position, _, _ in placed:
+        if origin != position:
+            draw.line((*origin, *position), fill='#635d4e', width=1)
+    for _, position, label, _ in placed:
+        draw.text(position, label, fill='#263939', anchor='ms', font_size=font_size,
+                  stroke_width=stroke, stroke_fill='#fbf3df')
+
+
 def _actor_labels(image, viewport, actors, tick, viewer):
     groups = {}
     below = []
@@ -209,12 +238,9 @@ def _actor_labels(image, viewport, actors, tick, viewer):
         if viewport.y(actor.y) >= SCENE_BOTTOM:
             below.append(actor.role)
         else:
-            anchor = _draw_actor(image, viewport, actor, tick)
-            groups.setdefault(anchor, []).append(actor.role)
-    draw = ImageDraw.Draw(image)
-    for (x, y), roles in groups.items():
-        draw.text((x, max(y, 53)), ' '.join(r[0] for r in sorted(roles)), fill='#263939',
-                  anchor='ms', font_size=13, stroke_width=2, stroke_fill='#fbf3df')
+            x, y = _draw_actor(image, viewport, actor, tick)
+            groups.setdefault((x, max(y, 53)), []).append(actor.role[0])
+    _place_role_labels(ImageDraw.Draw(image), groups, scene=True)
     return tuple(role for role in ROLES if role in below)
 
 
@@ -272,10 +298,9 @@ def _render(role, window, tick, viewport, banks, decks, actors, marks, traces, t
     draw.line((38, POSITION_ROW + 3, SIZE[0] - 38, POSITION_ROW + 3), fill='#c2b89e')
     positions = {}
     for actor in actors:
-        x = viewport.x(actor.x)
-        positions.setdefault(x, []).append(actor.role[0])
-    for x, initials in positions.items():
-        draw.text((x, POSITION_ROW + 1), ' '.join(initials), fill='#263939', anchor='ms', font_size=11)
+        anchor = viewport.x(actor.x), POSITION_ROW + 1
+        positions.setdefault(anchor, []).append(actor.role[0])
+    _place_role_labels(draw, positions, scene=False)
     # Keep the exact FLUX foot coordinate visible on the ruler for the follow fixture.
     flux = actors[ROLES.index('FLUX')]
     if 'FLUX' not in below:
