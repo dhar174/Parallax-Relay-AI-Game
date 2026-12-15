@@ -53,14 +53,14 @@ def historical_delays(scale: float = 1.0) -> tuple[dict[Phase, float], ...]:
 class _FixtureAgent(HTTPAgent):
     source = 'test_fixture_http'
 
-    def __init__(self, role, provider, model, settings, delays):
+    def __init__(self, role, provider, model, settings, delays, *, controller=None, thinking_level=None):
         self.role = role
         self._fixture_settings = settings
         self._delays = delays
         self._calls = 0
-        self._controller = ReactiveAgent(role)
+        self._controller = controller if controller is not None else ReactiveAgent(role)
         client = httpx.AsyncClient(transport=httpx.MockTransport(self._handle), follow_redirects=False)
-        super().__init__(provider, model, 'offline-fixture-only', client=client)
+        super().__init__(provider, model, 'offline-fixture-only', client=client, thinking_level=thinking_level)
 
     async def close(self):
         await self._client.aclose()
@@ -91,6 +91,8 @@ class _FixtureAgent(HTTPAgent):
         request = make_request(obs, payload['phase'], payload['public_messages'],
                                payload['your_recent_history'], payload['your_private_notes'],
                                payload['window'], payload['request_id'], self._fixture_settings,
+                               experiment='public_votes' in payload, routine_exit=payload.get('routine_exit'),
+                               public_votes=tuple(payload.get('public_votes', {}).items()),
                                previous_commit_rejection=PlanRejection(**rejection) if rejection is not None else None)
         request = replace(request, repair=payload['format_repair'])
         # Reject mismatched settings instead of silently inventing controller inputs.
@@ -138,3 +140,19 @@ def fixture_agents(settings, delays=(0.0, 0.0, 0.0)):
         schedules.append(schedule)
     return {role: _FixtureAgent(role, *FIXTURE_ROSTER[role], settings, schedule)
             for role, schedule in zip(ROLES, schedules)}
+
+
+
+def relay_rehearsal_agents(profile):
+    from .settings import RELAY_PROFILE
+    from .two_route import TrialAgent
+
+    if profile.name != RELAY_PROFILE:
+        raise ValueError('Expected the bounded relay profile')
+    return {
+        role: _FixtureAgent(role, player.provider, player.model, profile.settings, (0.0,),
+                            controller=TrialAgent(role, first_callout_delay=0, missing_callout='guess-left',
+                                                  suppress_callout=False, paced=False),
+                            thinking_level=player.thinking_level)
+        for role, player in profile.players.items()
+    }

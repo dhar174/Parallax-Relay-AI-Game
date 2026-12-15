@@ -85,7 +85,8 @@ const illustratedFeeds = {SPECTRA: 'Optical', PYRA: 'Thermal Bloom', FLUX: 'Circ
 function configure(data) {
   if (typeof data.mode === 'string') mode = data.mode;
   scene.baseline = mode === 'baseline';
-  twoRoute = mode === 'two-route' || data.room_version === 'two-route-physics-v1';
+  const relayWalk = data.room_version === 'two-route-relay-walk-v1';
+  twoRoute = mode === 'two-route' || data.room_version === 'two-route-physics-v1' || relayWalk;
   const picker = byId('sensor-select');
   for (const option of picker.options) {
     const role = option.value;
@@ -99,6 +100,7 @@ function configure(data) {
   setText('goal-description', twoRoute ? 'Follow the callout, cool and power that bridge, then collect its shard and reach its exit with all three robots.' :
     scene.baseline ? 'Unlock the exit and bring all three robots to extraction.' :
     'Power the bridge, recover the shard, then bring all three robots to the raised exit at column 12, grounded.');
+  if (relayWalk) setText('goal-description', 'Power the bridge, recover the shard, service the exit relay together, and extract.');
   const room = typeof data.room === 'string' ? data.room : data.room?.name;
   if (room) {
     const label = /split.?span|dev.?bridge|(?:physical|physics).*bridge|bridge.*(?:room|v1)/i.test(room) ? 'The Split Span' : words(room);

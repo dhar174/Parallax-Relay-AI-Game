@@ -21,9 +21,15 @@ function cameraCenter(value, span, min, max) {
   return span >= max - min ? (min + max) / 2 : clamp(value, min + span / 2, max - span / 2);
 }
 
-function cameraFrame(width, height, tile, x, y) {
-  const cx = cameraCenter(x, width / tile, ROOM.left, ROOM.right);
-  const cy = cameraCenter(y, height / tile, ROOM.bottom, ROOM.top);
+function roomBounds(world) {
+  if (!world?.two_route?.relay) return ROOM;
+  const {left, right} = world.two_route.routes;
+  return {...ROOM, left: left.bank[0] / 256 - .45, right: right.bank[1] / 256 + .45};
+}
+
+function cameraFrame(width, height, tile, x, y, bounds) {
+  const cx = cameraCenter(x, width / tile, bounds.left, bounds.right);
+  const cy = cameraCenter(y, height / tile, bounds.bottom, bounds.top);
   return {tile, originX: width / 2 - cx * tile, originY: height / 2 + cy * tile};
 }
 
@@ -343,14 +349,17 @@ export class Scene {
       this.projectedFrame = null;
       return null;
     }
+    const bounds = roomBounds(this.world);
     if (this.usesManualPan()) {
       this.projectedFrame = null;
-      const tile = width / 13.9;
-      return this.projection(width, height, {tile, originX: width / 2 - 6 * tile, originY: height * .775});
+      const tile = width / (bounds.right - bounds.left);
+      const center = (bounds.left + bounds.right) / 2;
+      return this.projection(width, height, {tile, originX: width / 2 - center * tile, originY: height * .775});
     }
 
-    const overviewTile = Math.min(width / (ROOM.right - ROOM.left), height / (ROOM.top - ROOM.bottom));
-    const overview = cameraFrame(width, height, overviewTile, 6, (ROOM.bottom + ROOM.top) / 2);
+    const overviewTile = Math.min(width / (bounds.right - bounds.left), height / (bounds.top - bounds.bottom));
+    const overview = cameraFrame(width, height, overviewTile, (bounds.left + bounds.right) / 2,
+      (bounds.bottom + bounds.top) / 2, bounds);
     const previous = this.projectedFrame;
     const resized = previous?.width !== width || previous?.height !== height;
     if (resized) this.followCenter = null;
@@ -364,10 +373,10 @@ export class Scene {
       const cx = clamp(this.followCenter?.x ?? x, x - horizontal, x + horizontal);
       const cy = clamp(this.followCenter?.y ?? headCenter, headCenter - vertical, headCenter + vertical);
       this.followCenter = {
-        x: cameraCenter(cx, width / tile, ROOM.left, ROOM.right),
-        y: cameraCenter(cy, height / tile, ROOM.bottom, ROOM.top),
+        x: cameraCenter(cx, width / tile, bounds.left, bounds.right),
+        y: cameraCenter(cy, height / tile, bounds.bottom, bounds.top),
       };
-      target = cameraFrame(width, height, tile, this.followCenter.x, this.followCenter.y);
+      target = cameraFrame(width, height, tile, this.followCenter.x, this.followCenter.y, bounds);
       // Reveal a distant target or respawn before easing back into close framing.
       if (previous && !resized && !containsRobot(previous, width, height, x, y)) start = overview;
     }
@@ -437,7 +446,7 @@ export class Scene {
       img(key, x(position) - width * tile / 2, y(elevation) - height * tile, width * tile, height * tile, color);
     };
     if (world?.two_route) {
-      const {island, routes, powered_route: powered} = world.two_route;
+      const {island, routes, powered_route: powered, relay} = world.two_route;
       const drawBank = ([left, right, elevation]) => bank(left / 256 + .5, right / 256 - .5, elevation);
       drawBank(island);
       for (const [name, route] of Object.entries(routes)) {
@@ -450,6 +459,11 @@ export class Scene {
         if (powered !== name || !world.shard_collected) prop('memory-shard', route.shard, high + 45, .34, .54, '#ba7014');
         const unlocked = powered === name && world.exit_unlocked;
         prop(unlocked ? 'exit-open' : 'exit-closed', route.exit, high, .86, 1.07, '#80745d');
+      }
+      if (relay && finite(relay.x)) {
+        prop('motor-console', relay.x, high, .64, .85, '#a46431');
+        ctx.fillStyle = relay.opened ? '#367d65' : '#a46431';
+        ctx.fillRect(x(relay.x) - tile * .09, y(high) - tile, tile * .18, tile * .12);
       }
     } else {
       bank(0, 4, 0);
@@ -466,7 +480,9 @@ export class Scene {
     ctx.textBaseline = 'middle';
     ctx.font = '600 ' + Math.max(10, Math.min(13, tile * .19)) + 'px Consolas, monospace';
     ctx.fillStyle = '#493c28';
-    for (let col = 0; col <= 12; col++) {
+    const bounds = roomBounds(world);
+    const lastColumn = Math.floor(bounds.right), firstColumn = Math.ceil(bounds.left);
+    for (let col = firstColumn; col <= lastColumn; col += world?.two_route?.relay ? 2 : 1) {
       const raised = world?.two_route ? col <= 2 || col >= 10 : col > 7;
       ctx.fillText(String(col), x(col * 256), y(raised ? high : 0) + tile * .37 + 9);
     }

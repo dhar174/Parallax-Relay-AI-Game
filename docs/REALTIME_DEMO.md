@@ -239,6 +239,10 @@ observations, shared starts, physics replay and extraction. Pass both
 project decision time from past phase durations. The comparison runs
 offline and keeps its journals under the requested output directory.
 
+The [relay-walk comparison](RELAY_WALK.md) uses extended banks and a
+physical service relay. Its offline HTTP rehearsal uses the bounded
+comparison profile without starting a provider request.
+
 ## Compare offline timing
 
 Use a twenty-second phase timeout to give slower broadcasts time to land when

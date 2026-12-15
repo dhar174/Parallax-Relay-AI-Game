@@ -11,13 +11,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from parallax_relay.protocol import ROLES
 from parallax_relay.realtime.coordination import REDUCED_PHASES
+from parallax_relay.realtime.discussion import POLICIES
+from parallax_relay.realtime.two_route import RELAY_ROOM_VERSION
 from parallax_relay.realtime.journal import VERSION, replay
 from parallax_relay.realtime.pacing import Policy
-from parallax_relay.realtime.settings import COMPARISON_ARMS, TWO_ROUTE_PROFILE
+from parallax_relay.realtime.settings import COMPARISON_ARMS, RELAY_PROFILE, TWO_ROUTE_PROFILE
 
 MATCH_FIELDS = ('room_version', 'two_route', 'source', 'players', 'rates',
                 'contract', 'player_feed', 'settings')
-MILESTONES = ('vented', 'rerouted', 'shard_collected', 'completed')
+MILESTONES = ('vented', 'rerouted', 'shard_collected', 'relay_vented', 'relay_powered', 'completed')
 TIMING_FIELDS = ('total_decision_pause_seconds', 'mean_decision_pause_seconds',
                  'broadcast_seconds', 'commit_seconds', 'physics_ticks', 'window_count',
                  'session_seconds', 'supervised_seconds')
@@ -43,7 +45,7 @@ def read_rows(folder, name, run_id, *, partial=False):
     return records
 
 
-def supervision(folder, run_id, arm):
+def supervision(folder, run_id, arm, *, relay_walk=False):
     if run_id is None:
         candidates = list(folder.parent.glob(folder.name + '.supervision-*.json'))
     else:
@@ -57,7 +59,7 @@ def supervision(folder, run_id, arm):
     require(receipt['version'] == 1 and str(UUID(identity)) == identity
             and candidates[0].name == f'{folder.name}.supervision-{identity}.json'
             and (run_id is None or identity == run_id)
-            and receipt['comparison_arm'] == arm, 'Supervision receipt mismatch')
+            and receipt['discussion' if relay_walk else 'comparison_arm'] == arm, 'Supervision receipt mismatch')
     return receipt
 
 
@@ -80,30 +82,35 @@ def one_or_none(records):
 
 
 def read_arm(folder, arm):
+    relay_walk = arm in POLICIES
     manifest_path = folder / 'manifest.json'
     manifest = read_json(manifest_path) if manifest_path.exists() else None
     run_id = manifest['run_id'] if manifest else None
     if manifest:
         require(manifest['version'] == VERSION and str(UUID(run_id)) == run_id,
                 'Expected a bound comparison recording')
-    receipt = supervision(folder, run_id, arm)
+    receipt = supervision(folder, run_id, arm, relay_walk=relay_walk)
     stop = receipt['supervisor_stop_reason'] if receipt else None
     interrupted = stop in ('interrupted', 'wall_timeout')
     result_path = folder / 'result.json'
     result = read_json(result_path) if result_path.exists() else None
     require(bool(manifest or receipt), 'Missing recording and supervision receipt')
     if result:
-        require(result['run_id'] == run_id and result['mode'] == 'live', 'Result identity mismatch')
+        require(result['run_id'] == run_id and result['mode'] in (('live', 'relay-test') if relay_walk else ('live',)),
+                'Result identity mismatch')
 
     events = read_rows(folder, 'events', run_id, partial=not result or interrupted) if manifest else []
     private = read_rows(folder, 'private', run_id, partial=not result or interrupted) if manifest else []
     require(all(row['version'] == VERSION for row in private), 'Unsupported private journal')
     require(all(row['seq'] == seq for seq, row in enumerate(events, 1)), 'Event sequence mismatch')
     config = one_or_none(private_data(private, 'configuration'))
-    adaptive, compact = COMPARISON_ARMS[arm]
+    adaptive, compact = (True, False) if relay_walk else COMPARISON_ARMS[arm]
+    profile_name = RELAY_PROFILE if relay_walk else TWO_ROUTE_PROFILE
     if config:
-        require(config['comparison_arm'] == arm and config['profile'] == TWO_ROUTE_PROFILE
-                and config['context'] == ('compact' if compact else 'full')
+        require(config['discussion' if relay_walk else 'comparison_arm'] == arm
+                and config['profile'] == profile_name
+                and (not relay_walk or config['room_version'] == RELAY_ROOM_VERSION)
+                and config['context'] == ('compact' if compact else 'current' if relay_walk else 'full')
                 and config['window_policy'] == (Policy.SHORT if adaptive else Policy.FIXED).value,
                 'Unexpected comparison configuration')
         if receipt:
@@ -135,14 +142,22 @@ def read_arm(folder, arm):
     accounting = (receipt.get('accounting') or {}) if receipt else {}
     finished = bool(verified and result['completed'] and end and (not receipt or receipt['exit_code'] == 0)
                     and not interrupted)
+    decisions = [row for row in events if row['kind'] == 'discussion'] if relay_walk else []
+    skipped_discussions = {row['window'] for row in decisions if row['skipped']}
     if finished:
+        if relay_walk:
+            require([row['window'] for row in decisions] == [p['window'] for p in pauses]
+                    and all(row['policy'] == arm for row in decisions)
+                    and (arm != 'every' or not skipped_discussions),
+                    'Invalid discussion decisions')
         require(end['tick'] == result['tick'] and end['completed'] and end['stop_reason'] == result['stop_reason']
                 and [p['window'] for p in pauses] == list(range(1, result['window'] + 1))
                 and [r['window'] for r in starts] == [p['window'] for p in pauses]
                 and [r['window'] for r in checkpoints] == [p['window'] for p in pauses]
                 and all(p['completed'] for p in pauses)
                 and [(r['window'], r['phase']) for r in phases] ==
-                    [(p['window'], phase) for p in pauses for phase in REDUCED_PHASES]
+                    [(p['window'], phase) for p in pauses for phase in
+                     (('commit',) if p['window'] in skipped_discussions else REDUCED_PHASES)]
                 and all(r['starts'] == dict.fromkeys(ROLES, r['sample_tick'] + 1) for r in starts),
                 'Completed run has inconsistent barrier or timing evidence')
 
@@ -190,6 +205,18 @@ def read_arm(folder, arm):
         milestones=[dict(kind=row['event_kind'], window=row['window'], tick=row['tick'])
                     for row in events if row['kind'] == 'consequence' and row['event_kind'] in MILESTONES],
     )
+    if relay_walk:
+        summary['discussion_decisions'] = [
+            {k: row[k] for k in ('window', 'reason', 'skipped')} for row in decisions]
+        summary['regroup_votes'] = [
+            {'window': row['window'], 'roles': [role for role, vote in row['votes'].items() if vote == 'regroup']}
+            for row in events if row['kind'] == 'votes' and 'regroup' in row['votes'].values()]
+        summary['relay_service_during_skip'] = any(
+            row['kind'] in ('relay_vented', 'relay_powered') and row['window'] in skipped_discussions
+            for row in summary['milestones'])
+        summary['coordination_setbacks'] = [
+            dict(kind=row['event_kind'], window=row['window'], tick=row['tick'])
+            for row in events if row['kind'] == 'consequence' and row['event_kind'] in ('blocked', 'fell', 'respawn')]
     return summary, {key: config[key] for key in MATCH_FIELDS} if config else None
 
 

@@ -278,13 +278,13 @@ def replay(out: Path) -> dict[str, Any]:
     if not records or records[0].get('type') != 'initial' or records[0].get('tick') != 0:
         raise ValueError('missing initial simulation state')
     if 'room' in records[0]:
-        from .two_route import ROOM_VERSION, initial_world as initial_two_route_world
+        from .two_route import RELAY_ROOM_VERSION, ROOM_VERSION, initial_world as initial_two_route_world
 
         room = records[0]['room']
         if (version != VERSION or type(room) is not dict or room.keys() != {'version', 'viable_route'}
-                or room['version'] != ROOM_VERSION or type(room['viable_route']) is not str):
+                or room['version'] not in (ROOM_VERSION, RELAY_ROOM_VERSION) or type(room['viable_route']) is not str):
             raise ValueError('unsupported recorded room')
-        world = initial_two_route_world(room['viable_route'])
+        world = initial_two_route_world(room['viable_route'], room_version=room['version'])
     else:
         world = initial_world()
     if _digest(_state(world)) != records[0].get('state_hash'):

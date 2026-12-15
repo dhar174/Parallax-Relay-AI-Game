@@ -26,25 +26,35 @@ from .physics import initial_world
 from .recovery import interruption_receipt, save_receipt
 from .server import SpectatorServer, serve
 from . import two_route
-from .settings import (COMPARISON_ARMS, LIVE_PROFILE_NAMES, TWO_ROUTE_PROFILE, Settings,
-                       comparison_options, describe_profile, load_profile)
+from .settings import (COMPARISON_ARMS, LIVE_PROFILE_NAMES, RELAY_PROFILE, RELAY_WINDOWS,
+                       TWO_ROUTE_PROFILE, TWO_ROUTE_PROFILES, Settings, comparison_options,
+                       describe_profile, load_profile)
 from .supervise import supervise_command
 from .wire import make_request
 
 
-def check_profile(profile, *, viable_route=None, comparison_arm=None):
+def check_profile(profile, *, viable_route=None, comparison_arm=None, discussion=None):
     """Quote the actual opening broadcast without credentials, clients or calls."""
     data = describe_profile(profile)
     settings = profile.settings
     profile.validate_route(viable_route)
+    relay_walk = profile.name == RELAY_PROFILE
+    if relay_walk:
+        if discussion not in POLICIES or comparison_arm is not None:
+            raise ValueError('A relay profile check requires a discussion policy')
+        data.update(discussion=discussion, window_policy='settle-6', context='full', player_feed=feed_identity())
+        data['live_command'] += f' --discussion {discussion}'
+    elif discussion is not None:
+        raise ValueError('A live discussion policy requires the relay profile')
     if comparison_arm is not None:
         adaptive, compact = comparison_options(profile.name, comparison_arm)
         data.update(comparison_arm=comparison_arm, window_policy='settle-6' if adaptive else 'fixed',
                     context='compact' if compact else 'full', player_feed=feed_identity())
         data['live_command'] += f' --comparison-arm {comparison_arm}'
     if viable_route:
-        world = two_route.initial_world(viable_route)
-        data.update(room=two_route.ROOM_NAME, viable_route=viable_route)
+        version = two_route.RELAY_ROOM_VERSION if relay_walk else two_route.ROOM_VERSION
+        world = two_route.initial_world(viable_route, room_version=version)
+        data.update(room=world.room_name, viable_route=viable_route)
         data['live_command'] += f' --viable-route {viable_route}'
         samples = {role: two_route.observe(world, role, 1, settings=settings) for role in ROLES}
     else:
@@ -52,7 +62,7 @@ def check_profile(profile, *, viable_route=None, comparison_arm=None):
         samples = {role: observe(world, role, 1, settings) for role in ROLES}
     requests = {
         role: make_request(samples[role], 'broadcast', (), [], '', 1,
-                           '0' * 32, settings)
+                           '0' * 32, settings, experiment=relay_walk)
         for role in ROLES
     }
     budget = Budget(settings, profile.rates)
@@ -91,6 +101,7 @@ def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *,
         def new_session():
             destination = out.with_name(f'{out.name}-restart-{uuid4().hex[:8]}')
             replacement = Session(destination, mode, settings, latency=latency, trial=trial,
+                                  profile=profile, viable_route=viable_route,
                                   adaptive=adaptive, discussion=discussion, compact=compact)
             print(f'Recording: {destination.resolve()}', flush=True)
             return replacement
@@ -135,8 +146,13 @@ def _live_child():
             options['viable_route'] = route
             if arms:
                 arm, = arms
-                comparison_options(profile.name, arm)
-                options['comparison_arm'] = arm
+                if profile.name == RELAY_PROFILE:
+                    options['discussion'] = arm
+                else:
+                    comparison_options(profile.name, arm)
+                    options['comparison_arm'] = arm
+        if profile.name == RELAY_PROFILE and options.get('discussion') not in POLICIES:
+            raise ValueError('The supervised relay worker requires a discussion policy')
         profile.validate_route(options.get('viable_route'))
         deadline = float(deadline_text)
         if not math.isfinite(deadline) or deadline > monotonic() + profile.settings.wall_seconds:
@@ -156,6 +172,8 @@ def main(argv=None):
     mode.add_argument('--offline', choices=('reactive', 'manual', 'baseline', 'test', 'two-route'))
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--live', action='store_true')
+    mode.add_argument('--rehearse-relay', action='store_true',
+                      help='Run the relay profile against offline HTTP mock responses.')
     mode.add_argument('--verify-record', type=Path, metavar='DIRECTORY')
     parser.add_argument('--profile', choices=LIVE_PROFILE_NAMES)
     parser.add_argument('--comparison-arm', choices=COMPARISON_ARMS,
@@ -172,6 +190,8 @@ def main(argv=None):
                         help='Two-route extended walk fixture with this public PYRA vote.')
     travel.add_argument('--travel-checkpoints', action='store_true', default=None,
                         help='Two-route extended walk with a private regroup cue and missed broadcast.')
+    travel.add_argument('--relay-walk', action='store_true', default=None,
+                        help='Offline extended banks with an interactive exit relay.')
     parser.add_argument('--adaptive', action='store_true',
                         help='End offline action windows after six quiet ticks with all robots settled.')
     parser.add_argument('--windows', type=int, dest='max_windows')
@@ -194,22 +214,28 @@ def main(argv=None):
     args = parser.parse_args(argv)
     overrides = {k: getattr(args, k) for k in ('clock_mode', 'window_ticks', 'max_windows',
                 'action_points', 'phase_timeout_seconds', 'communication_rounds') if getattr(args, k) is not None}
-    if bool(args.profile) != bool(args.check or args.live):
-        parser.error('--check and --live require a named profile')
+    if bool(args.profile) != bool(args.check or args.live or args.rehearse_relay):
+        parser.error('A named profile is required for preflight, live play or relay rehearsal')
+    if args.rehearse_relay and args.profile != RELAY_PROFILE:
+        parser.error('--rehearse-relay requires the bounded relay profile')
     if args.comparison_arm and (args.profile != TWO_ROUTE_PROFILE or not (args.check or args.live)):
         parser.error('--comparison-arm requires --check or --live with the named Two Route profile')
-    if args.discussion and (not args.adaptive or args.offline not in ('reactive', 'two-route')):
-        parser.error('--discussion requires --adaptive with --offline reactive or two-route')
-    if (args.compact or args.travel_vote or args.travel_checkpoints) and not args.discussion:
+    relay_profile = args.profile == RELAY_PROFILE
+    if relay_profile and (not args.discussion or args.compact):
+        parser.error('The relay profile requires --discussion and full history')
+    if args.discussion and not relay_profile and (not args.adaptive or args.offline not in ('reactive', 'two-route')):
+        parser.error('--discussion requires adaptive offline physics or the bounded relay profile')
+    if (args.compact or args.travel_vote or args.travel_checkpoints or args.relay_walk) and not args.discussion:
         parser.error('Compact history and travel fixtures require --discussion')
     if args.adaptive and (not args.offline or args.offline == 'baseline' or args.clock_mode == 'continue'):
         parser.error('--adaptive requires offline physics with a frozen discussion clock')
     if overrides and args.offline not in ('reactive', 'manual', 'test', 'two-route'):
         parser.error('Physics tuning flags require an offline physics run')
     trial_options = {key: getattr(args, key) for key in ('viable_route', 'first_callout_delay',
-                     'missing_callout', 'suppress_callout', 'follow_flux', 'stop_flux_at_fork', 'travel_vote', 'travel_checkpoints')
+                     'missing_callout', 'suppress_callout', 'follow_flux', 'stop_flux_at_fork', 'travel_vote',
+                     'travel_checkpoints', 'relay_walk')
                      if getattr(args, key) is not None}
-    if args.profile == TWO_ROUTE_PROFILE:
+    if args.profile in TWO_ROUTE_PROFILES:
         if not trial_options.pop('viable_route', None):
             parser.error('The two-route profile requires --viable-route left or right')
     if args.offline != 'two-route' and trial_options:
@@ -228,10 +254,15 @@ def main(argv=None):
             return 0
         if args.check:
             print(json.dumps(check_profile(load_profile(args.profile), viable_route=args.viable_route,
-                                           comparison_arm=args.comparison_arm), indent=2))
+                                           comparison_arm=args.comparison_arm,
+                                           discussion=args.discussion), indent=2))
             return 0
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
         out = args.out or Path('runs') / f'realtime_{stamp}_{uuid4().hex[:8]}'
+        if args.rehearse_relay:
+            profile = load_profile(args.profile)
+            return _run(out, 'relay-test', profile.settings, profile, args.spectate,
+                        viable_route=args.viable_route, discussion=args.discussion)
         if args.live:
             profile = load_profile(args.profile)
             if out.exists() or out.is_symlink():
@@ -244,11 +275,13 @@ def main(argv=None):
                 command.append(args.viable_route)
             if args.comparison_arm:
                 command.append(args.comparison_arm)
+            elif relay_profile:
+                command.append(args.discussion)
             outcome = supervise_command(command, timeout_seconds=profile.settings.wall_seconds,
                                         cleanup_seconds=profile.settings.cleanup_seconds, control_pipe=True,
                                         outer_deadline=deadline)
             interrupted = outcome.status in ('interrupted', 'wall_timeout')
-            if interrupted or args.comparison_arm:
+            if interrupted or args.comparison_arm or relay_profile:
                 if interrupted:
                     receipt = interruption_receipt(out, run_id, outcome)
                 else:
@@ -257,19 +290,22 @@ def main(argv=None):
                 if args.comparison_arm:
                     receipt.update(comparison_arm=args.comparison_arm, viable_route=args.viable_route,
                                    wall_seconds=monotonic() - (deadline - profile.settings.wall_seconds))
+                if relay_profile:
+                    receipt.update(discussion=args.discussion, viable_route=args.viable_route,
+                                   wall_seconds=monotonic() - (deadline - profile.settings.wall_seconds))
                 try:
                     saved = str(save_receipt(out, receipt).resolve())
                 except OSError:
                     saved = None
                 print(json.dumps({'supervision': receipt, 'receipt_file': saved}, ensure_ascii=True), flush=True)
-                if args.comparison_arm and saved is None and outcome.exit_code == 0:
+                if (args.comparison_arm or relay_profile) and saved is None and outcome.exit_code == 0:
                     return 2
             return outcome.exit_code
         trial = None
         if args.offline == 'two-route':
             trial = Trial(**trial_options)
             defaults = Settings.offline('reactive').model_dump()
-            defaults['max_windows'] = 10 if trial.extended_walk else 5
+            defaults['max_windows'] = RELAY_WINDOWS if trial.relay_walk else (10 if trial.extended_walk else 5)
         else:
             defaults = Settings.offline(args.offline).model_dump()
         if args.discussion:

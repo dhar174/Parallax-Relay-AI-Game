@@ -288,7 +288,8 @@ def _render(role, window, tick, viewport, banks, decks, actors, marks, turn_base
         draw.point((viewport.x(flux.x), POSITION_ROW + 3), fill=ROLE_COLORS['FLUX'])
     for col in range(-(-viewport.left // UNIT), viewport.right // UNIT + 1):
         x = viewport.x(col * UNIT)
-        draw.text((x, SIZE[1] - 7), str(col), fill='#493c28', anchor='mm', font_size=10)
+        if viewport.right - viewport.left <= 25 * UNIT or col % 2 == 0:
+            draw.text((x, SIZE[1] - 7), str(col), fill='#493c28', anchor='mm', font_size=10)
     for mark in marks:
         x = viewport.x(mark.x)
         if mark.label:

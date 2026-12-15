@@ -177,6 +177,6 @@ def render_motors(field: Field, motors: tuple[tuple[int, int], ...]) -> bytes:
     _draw_contacts(image, field.feet, tuple(x for x, _ in motors), blocked)
     for (x, heat), offset in zip(motors, meters):
         _draw_motor(image, heat, x)
-        column = field.columns.index(x)
+        column = field.column_start + field.columns.index(x)
         _draw_meter(image, heat, offset, f'MOTOR {column} HEAT')
     return field.finish(image, thermal=True)

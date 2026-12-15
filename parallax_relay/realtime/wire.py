@@ -78,7 +78,7 @@ then all three robots must be grounded within exit_radius of that exit. A fall r
 you to your checkpoint and ends your commands for the window. Check the next HUD."""
 
 
-def _contract(two_route: bool, experiment=False) -> tuple[str, str]:
+def _contract(two_route: bool, experiment=False, relay_walk=False) -> tuple[str, str]:
     version, rules = (TWO_ROUTE_CONTRACT, TWO_ROUTE_RULES) if two_route else (CONTRACT_VERSION, REALTIME_RULES)
     if experiment:
         version += '-discussion-v1'
@@ -89,6 +89,21 @@ window. Choose continue for a routine walk to the open exit, neutral if unsure, 
 to require discussion. Votes publish together. On routine windows there is no broadcast.
 A numeric routine_exit marks a routine commit and gives the exit x coordinate. In that
 case, WAIT or RUN toward it. Do not jump, interact or pass the exit."""
+    if relay_walk:
+        version += '-relay-walk-v1'
+        rules = rules.replace('a routine walk to the open exit', 'a routine walk to the current waypoint')
+        rules = rules.replace('gives the exit x coordinate', 'gives the waypoint x coordinate')
+        rules = rules.replace('or pass the exit.', 'or pass the waypoint.')
+        rules += """
+Ship the shard through the extended bank. The service_relay x is the next
+waypoint until the relay has power. A routine_exit may mark this waypoint.
+Ground all three robots within one tile of the relay. PYRA and FLUX must
+be within motor_range to operate it. While close, only PYRA reads
+your_relay_heat. Share whether cooling is needed and vote regroup when
+the team needs to coordinate service. If the heat plus reroute_heat
+exceeds heat_limit, PYRA must VENT before FLUX uses REROUTE. Otherwise
+FLUX can REROUTE directly. After service, proceed to the raised exit.
+"""
     return version, rules
 
 
@@ -156,9 +171,9 @@ def response_schema(phase: Phase, *, experiment=False) -> dict:
     return _object_schema(properties)
 
 
-def contract_identity(*, two_route: bool = False, experiment=False) -> dict:
+def contract_identity(*, two_route: bool = False, experiment=False, relay_walk=False) -> dict:
     """Archive the public contract with digests of its UTF-8 text and canonical JSON schemas."""
-    version, rules = _contract(two_route, experiment)
+    version, rules = _contract(two_route, experiment, relay_walk)
     schemas = {phase: response_schema(phase, experiment=experiment) for phase in PHASES}
     return {
         'version': version,
@@ -352,7 +367,8 @@ class RealtimeRequest(AgentRequest):
 
     @property
     def contract(self) -> tuple[str, str]:
-        return _contract(self.observation.hud.get('schema') == TWO_ROUTE_HUD, self.experiment)
+        hud = self.observation.hud
+        return _contract(hud.get('schema') == TWO_ROUTE_HUD, self.experiment, 'service_relay' in hud)
 
     def wire_contract(self) -> tuple[str, dict]:
         return self.contract[1], response_schema(self.phase, experiment=self.experiment)
