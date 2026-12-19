@@ -1,7 +1,7 @@
 """Two-route development room and its role-local offline playtest fixtures."""
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 import json
 import math
@@ -9,7 +9,7 @@ import math
 from PIL import Image, ImageColor
 
 from ..illustration import (
-    CONSOLE, EXIT, FLUX_POSITION, Mark, POSITION_ROW, SENSOR_FORMATS, SHARD, SIZE, render_player_view,
+    CONSOLE, EXIT, FLUX_POSITION, Mark, POSITION_ROW, SENSOR_FORMATS, SHARD, SIZE, Viewport, render_player_view,
 )
 from ..protocol import ModelReply, Observation, ROLES, Usage
 from ..providers import ProviderError
@@ -24,6 +24,13 @@ from .wire import TWO_ROUTE_HUD
 
 ROOM_VERSION = 'two-route-physics-v1'
 ROOM_NAME = 'Two-route development room'
+LEGACY_RELAY_ROOM_VERSION = 'two-route-relay-walk-v1'
+RELAY_ROOM_VERSION = 'two-route-relay-walk-v2'
+RELAY_ROOM_VERSIONS = (LEGACY_RELAY_ROOM_VERSION, RELAY_ROOM_VERSION)
+RELAY_ROOM_NAME = 'Two Route relay walk'
+RELAY_EXTENSION = 28 * p.TILE
+RELAY_EXIT_GAP = 4 * p.TILE
+RELAY_READ_RANGE = 22 * p.TILE
 CENTER = 6 * p.TILE
 START_BANK = p.Solid('island', 9 * p.TILE // 2, 15 * p.TILE // 2, p.FALL_LIMIT - p.HEIGHT, 0)
 MOTOR_REACH = p.TILE // 2
@@ -59,15 +66,27 @@ ROUTES = {
                    p.Solid('right_deck', START_BANK.right, 10 * p.TILE, p.DECK.bottom, 0)),
 }
 BANKS = (ROUTES['left'].bank, START_BANK, ROUTES['right'].bank)
+def _relay_geometry(extension):
+    routes = {
+        name: replace(route, exit=route.exit + route.direction * extension,
+                      bank=(replace(route.bank, left=route.bank.left - extension) if route.direction < 0
+                            else replace(route.bank, right=route.bank.right + extension)))
+        for name, route in ROUTES.items()
+    }
+    return (routes, (routes['left'].bank, START_BANK, routes['right'].bank),
+            Viewport(p.LEFT_EDGE - extension, p.RIGHT_EDGE + extension))
+
+
+RELAY_ROUTES, RELAY_BANKS, RELAY_VIEWPORT = _relay_geometry(RELAY_EXTENSION)
 _SURFACES = {solid.name: solid.name.replace('_', ' ')
              for solid in (*BANKS, ROUTES['left'].deck, ROUTES['right'].deck)}
 
 
-def _route_geometry() -> dict:
+def _route_geometry(routes) -> dict:
     return {name: {'motor': route.motor, 'shard': route.shard, 'exit': route.exit,
                    'bank': [route.bank.left, route.bank.right, route.bank.top],
                    'deck': [route.deck.left, route.deck.right]}
-            for name, route in ROUTES.items()}
+            for name, route in routes.items()}
 
 
 @dataclass(frozen=True)
@@ -80,12 +99,15 @@ class Trial:
     stop_flux_at_fork: bool = False
     travel_vote: str | None = None
     travel_checkpoints: bool = False
+    relay_walk: bool = False
 
     @property
     def extended_walk(self) -> bool:
         return self.travel_checkpoints or self.travel_vote is not None
 
     def __post_init__(self):
+        if self.relay_walk and self.extended_walk:
+            raise ValueError('The relay room takes no synthetic travel cues')
         if self.travel_checkpoints and self.travel_vote is not None:
             raise ValueError('Select checkpoints or a constant travel vote')
         if self.travel_vote is not None and self.travel_vote not in VOTES:
@@ -104,8 +126,17 @@ class TwoRouteWorld(p.World):
     powered_route: str | None = None
     motor_heat: dict[str, int] = field(default_factory=lambda: dict.fromkeys(ROUTES, p.HEAT_LIMIT))
 
+    routes = ROUTES
+    banks = BANKS
+    viewport = VIEWPORT
+    room_name = ROOM_NAME
+    room_version = ROOM_VERSION
+
     def surfaces(self) -> tuple[p.Solid, ...]:
-        return (*BANKS, ROUTES[self.powered_route].deck) if self.powered_route else BANKS
+        return (*self.banks, self.routes[self.powered_route].deck) if self.powered_route else self.banks
+
+    def travel_target(self) -> int | None:
+        return self.routes[self.powered_route].exit if self.exit_unlocked else None
 
     def remember_checkpoint(self, robot: p.Robot) -> None:
         if (robot.grounded and robot.y == START_BANK.top
@@ -114,7 +145,7 @@ class TwoRouteWorld(p.World):
 
     def operate_motor(self, role: str, action: str, solids: tuple[p.Solid, ...]) -> dict:
         robot = self.robots[role]
-        name, route = min(ROUTES.items(), key=lambda item: abs(robot.x - item[1].motor))
+        name, route = min(self.routes.items(), key=lambda item: abs(robot.x - item[1].motor))
         owner = 'PYRA' if action == 'VENT' else 'FLUX'
         if (role != owner or robot.y != START_BANK.top or abs(robot.x - route.motor) > MOTOR_REACH
                 or not robot.grounded or not p._supported(robot, solids)):
@@ -139,20 +170,20 @@ class TwoRouteWorld(p.World):
         robot = self.robots[role]
         if (role == 'SPECTRA' and self.powered_route and not self.shard_collected
                 and robot.grounded and robot.y == p.BANK_HEIGHT
-                and abs(robot.x - ROUTES[self.powered_route].shard) <= p.COLLECT_RADIUS):
+                and abs(robot.x - self.routes[self.powered_route].shard) <= p.COLLECT_RADIUS):
             self.shard_collected = True
             return p._event(self, 'shard_collected', 'SPECTRA recovered the memory shard.', role)
         return p._event(self, 'blocked', f'{role} found nothing to collect here.', role, action='COLLECT')
 
     def at_exit(self, robot: p.Robot) -> bool:
         return bool(self.powered_route and robot.grounded and robot.y == p.BANK_HEIGHT
-                    and abs(robot.x - ROUTES[self.powered_route].exit) <= p.EXIT_RADIUS)
+                    and abs(robot.x - self.routes[self.powered_route].exit) <= p.EXIT_RADIUS)
 
     def snapshot(self) -> dict:
         state = super().snapshot()
         state.pop('heat')
         state.pop('cell_collected')
-        state['two_route'] = {'powered_route': self.powered_route, 'routes': _route_geometry(),
+        state['two_route'] = {'powered_route': self.powered_route, 'routes': _route_geometry(self.routes),
                               'island': [START_BANK.left, START_BANK.right, START_BANK.top]}
         return state
 
@@ -160,11 +191,107 @@ class TwoRouteWorld(p.World):
         return {**super().replay_state(), 'viable_route': self.viable_route, 'motor_heat': self.motor_heat}
 
 
-def initial_world(viable_route: str) -> TwoRouteWorld:
+@dataclass
+class RelayWalkWorld(TwoRouteWorld):
+    relay_heat: int = p.HEAT_LIMIT
+    relay_opened: bool = False
+
+    routes = RELAY_ROUTES
+    banks = RELAY_BANKS
+    viewport = RELAY_VIEWPORT
+    room_name = RELAY_ROOM_NAME
+    room_version = RELAY_ROOM_VERSION
+    relay_read_range = RELAY_READ_RANGE
+
+    def horizontal_bounds(self) -> tuple[int, int]:
+        return self.viewport.left, self.viewport.right
+
+    @property
+    def exit_unlocked(self) -> bool:
+        return super().exit_unlocked and self.relay_opened
+
+    @property
+    def relay_x(self) -> int | None:
+        if self.powered_route is None:
+            return None
+        route = self.routes[self.powered_route]
+        return route.exit - route.direction * RELAY_EXIT_GAP
+
+    def relay_reading(self, role):
+        robot = self.robots[role]
+        if (role == 'PYRA' and self.shard_collected and not self.relay_opened and self.relay_x is not None
+                and robot.grounded and robot.y == p.BANK_HEIGHT
+                and abs(robot.x - self.relay_x) <= self.relay_read_range):
+            return self.relay_heat
+        return None
+
+    def travel_target(self) -> int | None:
+        if self.exit_unlocked:
+            return self.routes[self.powered_route].exit
+        if not self.shard_collected or self.relay_x is None:
+            return None
+        direction = self.routes[self.powered_route].direction
+        # A routine plan is capped at the relay. Once a robot reaches it or
+        # passes it during full discussion, force a checkpoint broadcast.
+        if all(direction * (self.relay_x - robot.x) > p.HALF_WIDTH for robot in self.robots.values()):
+            return self.relay_x
+        return None
+
+    def operate_motor(self, role: str, action: str, solids: tuple[p.Solid, ...]) -> dict:
+        robot = self.robots[role]
+        relay_x = self.relay_x
+        if relay_x is None or robot.y != p.BANK_HEIGHT or abs(robot.x - relay_x) > MOTOR_REACH:
+            return super().operate_motor(role, action, solids)
+        owner = 'PYRA' if action == 'VENT' else 'FLUX'
+        if (role != owner or self.relay_opened or not self.shard_collected or
+                not all(r.grounded and r.y == p.BANK_HEIGHT and abs(r.x - relay_x) <= p.TILE
+                        and p._supported(r, solids) for r in self.robots.values())):
+            return p._event(self, 'blocked', 'The team must assemble at the relay before servicing it.',
+                            role, action=action)
+        if action == 'VENT':
+            if self.coolant >= p.VENT_COOLANT and self.relay_heat > p.HEAT_LIMIT - p.REROUTE_HEAT:
+                self.coolant -= p.VENT_COOLANT
+                self.relay_heat = max(0, self.relay_heat - p.VENT_COOLING)
+                return p._event(self, 'relay_vented', 'PYRA vented the exit relay.', role)
+        elif self.energy >= p.REROUTE_ENERGY and self.relay_heat + p.REROUTE_HEAT <= p.HEAT_LIMIT:
+            self.energy -= p.REROUTE_ENERGY
+            self.relay_heat += p.REROUTE_HEAT
+            self.relay_opened = True
+            return p._event(self, 'relay_powered', 'FLUX powered the exit relay.', role)
+        return p._event(self, 'blocked', 'The exit relay rejected the operation.', role, action=action)
+
+    def snapshot(self) -> dict:
+        state = super().snapshot()
+        state['two_route']['relay'] = self.relay_status()
+        return state
+
+    def relay_status(self) -> dict:
+        return {'x': self.relay_x, 'opened': self.relay_opened, 'shard_recovered': self.shard_collected}
+
+    def replay_state(self) -> dict:
+        return {**super().replay_state(), 'relay_heat': self.relay_heat}
+
+
+class LegacyRelayWalkWorld(RelayWalkWorld):
+    """Restore version 1 geometry when replaying recorded runs."""
+
+    routes, banks, viewport = _relay_geometry(12 * p.TILE)
+    room_version = LEGACY_RELAY_ROOM_VERSION
+    relay_read_range = 3 * p.TILE
+
+
+def initial_world(viable_route: str, *, room_version=ROOM_VERSION) -> TwoRouteWorld:
     if viable_route not in ROUTES:
         raise ValueError('Unknown viable route')
     spawns = {role: CENTER + offset for role, offset in START_OFFSETS.items()}
-    return TwoRouteWorld({role: p.Robot(x, x) for role, x in spawns.items()}, viable_route=viable_route)
+    robots = {role: p.Robot(x, x) for role, x in spawns.items()}
+    if room_version in RELAY_ROOM_VERSIONS:
+        world_class = RelayWalkWorld if room_version == RELAY_ROOM_VERSION else LegacyRelayWalkWorld
+        heat = p.HEAT_LIMIT if viable_route == 'right' else p.HEAT_LIMIT - p.REROUTE_HEAT
+        return world_class(robots, viable_route=viable_route, relay_heat=heat)
+    if room_version != ROOM_VERSION:
+        raise ValueError('Unknown Two Route room version')
+    return TwoRouteWorld(robots, viable_route=viable_route)
 
 
 _LEGENDS = {
@@ -181,28 +308,30 @@ _OBJECTIVES = {
 
 
 def _player_image(world: TwoRouteWorld, role: str, window: int) -> bytes:
-    decks = (surface(ROUTES[world.powered_route].deck),) if world.powered_route else ()
-    banks = tuple(map(surface, BANKS))
+    decks = (surface(world.routes[world.powered_route].deck),) if world.powered_route else ()
+    banks = tuple(map(surface, world.banks))
     if role in ('PYRA', 'FLUX'):
         exits = [(r.exit, r.bank.top, name == world.powered_route and world.exit_unlocked)
-                 for name, r in ROUTES.items()]
+                 for name, r in world.routes.items()]
         floor = pyra_view._LEFT if role == 'PYRA' else flux_view._LEFT
-        field = Field.project(VIEWPORT, floor, actors(world), banks + decks, exits)
+        field = Field.project(world.viewport, floor, actors(world), banks + decks, exits)
         if role == 'PYRA':
-            motors = tuple((VIEWPORT.x(r.motor), world.motor_heat[name]) for name, r in ROUTES.items())
+            motors = tuple((world.viewport.x(r.motor), world.motor_heat[name]) for name, r in world.routes.items())
+            if isinstance(world, RelayWalkWorld) and (heat := world.relay_reading(role)) is not None:
+                motors = ((world.viewport.x(world.relay_x), heat),)
             return pyra_view.render_motors(field, motors)
         circuits = []
-        for name, route in ROUTES.items():
+        for name, route in world.routes.items():
             near, far = route.deck.left, route.deck.right
             if route.direction < 0:
                 near, far = far, near
             circuits.append(flux_view.Circuit(
-                VIEWPORT.x(route.motor), VIEWPORT.x(near), VIEWPORT.x(far),
-                floor - round(route.bank.top * VIEWPORT.scale),
+                world.viewport.x(route.motor), world.viewport.x(near), world.viewport.x(far),
+                floor - round(route.bank.top * world.viewport.scale),
                 name == world.powered_route, name == world.viable_route))
         return flux_view.render_circuits(field, tuple(circuits), ())
     marks = []
-    for name, route in ROUTES.items():
+    for name, route in world.routes.items():
         powered = world.powered_route == name
         unlocked = powered and world.exit_unlocked
         marks.append(Mark(route.exit, route.bank.top, f'{name.title()} exit', EXIT,
@@ -210,7 +339,9 @@ def _player_image(world: TwoRouteWorld, role: str, window: int) -> bytes:
         marks.append(Mark(route.motor, 0, '', CONSOLE, 'motor-console'))
         if role == 'SPECTRA' and not (powered and world.shard_collected):
             marks.append(Mark(route.shard, route.bank.top + 45, 'Shard', SHARD, 'memory-shard'))
-    return render_player_view(role, window, world.tick, VIEWPORT, banks=banks,
+    if isinstance(world, RelayWalkWorld) and world.relay_x is not None:
+        marks.append(Mark(world.relay_x, p.BANK_HEIGHT, 'Relay', CONSOLE, 'motor-console'))
+    return render_player_view(role, window, world.tick, world.viewport, banks=banks,
                               decks=decks, actors=actors(world), marks=marks)
 
 
@@ -224,12 +355,12 @@ def observe(world: TwoRouteWorld, role: str, window: int, *, settings=None, cons
         'self': {'x': robot.x, 'y': robot.y, 'grounded': robot.grounded},
         'powered_route': world.powered_route,
         'routes': {name: {'motor': route.motor, 'lip': route.lip, 'exit': route.exit}
-                   for name, route in ROUTES.items()},
+                   for name, route in world.routes.items()},
         'your_objective': _OBJECTIVES[role],
         'mission': 'Power a bridge, recover its shard and bring all three robots to its raised exit.',
     }
     if role == 'SPECTRA':
-        hud['shards'] = {name: route.shard for name, route in ROUTES.items()}
+        hud['shards'] = {name: route.shard for name, route in world.routes.items()}
         hud['shard_recovered'] = world.shard_collected
     # Preserve the original fixture projection. Only provider requests need the
     # full movement contract, which must never include the circuit selection.
@@ -255,9 +386,14 @@ def observe(world: TwoRouteWorld, role: str, window: int, *, settings=None, cons
         if travel_checkpoints and role == 'PYRA' and window == REGROUP_CUE_WINDOW and world.exit_unlocked:
             hud['your_feedback']['thermal_self_check'] = 'review'
         hud['self'].update(vx=robot.vx, vy=robot.vy, facing=robot.facing)
-        for name, route in ROUTES.items():
+        for name, route in world.routes.items():
             hud['routes'][name].update(bank=[route.bank.left, route.bank.right, route.bank.top],
                                        deck=[route.deck.left, route.deck.right, route.deck.top])
+        if isinstance(world, RelayWalkWorld):
+            hud['service_relay'] = world.relay_status()
+            hud['mission'] = 'Power a bridge, collect the shard, service the exit relay together and extract.'
+            if (heat := world.relay_reading(role)) is not None:
+                hud['your_relay_heat'] = heat
     return Observation(role, window, json.dumps(hud, separators=(',', ':')), _player_image(world, role, window))
 
 
@@ -265,6 +401,8 @@ def sensor_description(world: TwoRouteWorld, role: str) -> str:
     if role == 'FLUX':
         return f'The {world.viable_route} circuit is closed.'
     if role == 'PYRA':
+        if isinstance(world, RelayWalkWorld) and (heat := world.relay_reading(role)) is not None:
+            return f'Exit relay heat: {heat}.'
         return 'Motor heat: ' + ', '.join(f'{route} {heat}' for route, heat in world.motor_heat.items()) + '.'
     sides = [name for name in ROUTES if not (world.powered_route == name and world.shard_collected)]
     return 'Optical scene. Remaining shard sites: ' + ' and '.join(sides) + '.'
@@ -272,8 +410,10 @@ def sensor_description(world: TwoRouteWorld, role: str) -> str:
 
 def _read_circuit(observation: Observation, routes: dict) -> str:
     with Image.open(BytesIO(observation.image_png)) as image:
-        closed = [name for name, route in routes.items()
-                  if image.getpixel((VIEWPORT.x(route['motor']), 47)) == ImageColor.getrgb(flux_view._MINT)]
+        viewport = RELAY_VIEWPORT if 'service_relay' in observation.hud else VIEWPORT
+        centers = flux_view.circuit_status_centers(tuple(viewport.x(route['motor']) for route in routes.values()))
+        closed = [name for name, x in zip(routes, centers)
+                  if image.getpixel((x, 47)) == ImageColor.getrgb(flux_view._MINT)]
     if len(closed) != 1:
         raise ValueError('Expected one closed circuit on the FLUX feed')
     return closed[0]
@@ -292,10 +432,11 @@ def _visible_flux_route(observation: Observation, routes: dict) -> str | None:
         return None
     if len(marks) != 1:
         return None
+    viewport = RELAY_VIEWPORT if 'service_relay' in observation.hud else VIEWPORT
     marker = marks[0]
     return next((name for name, route in routes.items()
-                 if VIEWPORT.x(route['motor'] - MOTOR_REACH) < marker
-                 < VIEWPORT.x(route['motor'] + MOTOR_REACH)), None)
+                 if viewport.x(route['motor'] - MOTOR_REACH) < marker
+                 < viewport.x(route['motor'] + MOTOR_REACH)), None)
 
 
 _CALLOUTS = {name: f'The {name} circuit is closed. Take the {name} route.' for name in ROUTES}
@@ -306,6 +447,35 @@ def _run_to(x: int, target: int) -> dict:
     return _command('RUN', direction=1 if distance > 0 else -1, ticks=abs(distance) // p.DRIVE)
 
 
+def _relay_plan(request, relay, route):
+    hud = request.observation.hud
+    x = hud['self']['x']
+    target = route['exit'] if relay['opened'] else relay['x']
+    if not relay['shard_recovered']:
+        target = hud['shards'][hud['powered_route']] if request.role == 'SPECTRA' else relay['x']
+        if request.role == 'SPECTRA' and abs(x - target) <= p.COLLECT_RADIUS:
+            return [_command('COLLECT')]
+        if request.role != 'SPECTRA':
+            return []
+    limit = p.EXIT_RADIUS if relay['opened'] else p.DRIVE - 1
+    if abs(x - target) > limit:
+        action = _run_to(x, target)
+        action['ticks'] = min(64, action['ticks'])
+        return [action]
+    if not relay['opened']:
+        heat = hud.get('your_relay_heat')
+        if request.role == 'PYRA' and heat is not None and heat > p.HEAT_LIMIT - p.REROUTE_HEAT:
+            return [_command('VENT')]
+        if request.role == 'FLUX' and any(
+                m.role == 'PYRA' and m.text in (_HOT_RELAY, _READY_RELAY) for m in request.messages):
+            return [_command('REROUTE')]
+    return []
+
+
+_HOT_RELAY = 'The exit relay is hot. I will vent it before FLUX powers it.'
+_READY_RELAY = 'The exit relay is cool enough. FLUX can power it.'
+
+
 def _plan(request, circuit: str | None, missing_callout: str, follow_flux: bool) -> list[dict]:
     hud = request.observation.hud
     x = hud['self']['x']
@@ -313,6 +483,8 @@ def _plan(request, circuit: str | None, missing_callout: str, follow_flux: bool)
     if powered:
         route = hud['routes'][powered]
         if hud['self']['y'] == p.BANK_HEIGHT:
+            if (relay := hud.get('service_relay')) is not None:
+                return _relay_plan(request, relay, route)
             if abs(x - route['exit']) <= p.EXIT_RADIUS:
                 return []
             return [_run_to(x, route['exit'])]
@@ -387,6 +559,9 @@ class TrialAgent:
                 elif request.observation.hud['exit_unlocked']:
                     actions[0]['ticks'] = min(2, actions[0]['ticks'])
             body.update(actions=actions or [_command('WAIT', ticks=1)], notes='')
+        elif self.role == 'PYRA' and 'your_relay_heat' in request.observation.hud:
+            heat = request.observation.hud['your_relay_heat']
+            body['message'] = _HOT_RELAY if heat > p.HEAT_LIMIT - p.REROUTE_HEAT else _READY_RELAY
         elif circuit and not self.suppress_callout and not request.observation.hud['powered_route']:
             body['message'] = _CALLOUTS[circuit]
         elif request.window == 1 and self.role == 'SPECTRA':
@@ -405,6 +580,11 @@ class TrialAgent:
                         body['vote'] = 'regroup'
                     elif request.window == NEUTRAL_VOTE_WINDOW:
                         body['vote'] = 'neutral'
+            if (relay := request.observation.hud.get('service_relay')) is not None:
+                if relay['shard_recovered']:
+                    heat = request.observation.hud.get('your_relay_heat')
+                    needs_vent = heat is not None and heat > p.HEAT_LIMIT - p.REROUTE_HEAT
+                    body['vote'] = 'regroup' if needs_vent else 'continue'
         return ModelReply(json.dumps(body), Usage(0, 0))
 
     async def close(self):

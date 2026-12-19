@@ -69,6 +69,14 @@ horizontal RUN toward that coordinate without overshooting. A violation
 yields `invalid_routine_action` and neutral input for that role. The next
 window always regroups. Physics and sealed release are unchanged.
 
+The relay-walk contract extends the Two Route room with a service relay.
+The observation's `service_relay` gives the public location and completion
+state. Only nearby PYRA receives `your_relay_heat` and its thermal image
+shows that relay's reading while approaching on the raised bank. PYRA can
+vote to regroup early on a hot reading, or vote to continue when the reading
+is cool and travel remains routine. The routine target stops at the relay and servicing it requires
+a discussion window. See the [relay-walk runbook](RELAY_WALK.md).
+
 Compact history retains prior sample ticks, own poses, resources, powered
 route, exit status and own feedback where present, plus accepted actions
 and released chat. It preserves the full current sample, notes and last

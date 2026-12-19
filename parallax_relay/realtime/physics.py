@@ -94,6 +94,9 @@ class World:
     def surfaces(self) -> tuple[Solid, ...]:
         return POWERED_SURFACES if self.bridge_powered else BANKS
 
+    def horizontal_bounds(self) -> tuple[int, int]:
+        return LEFT_EDGE, RIGHT_EDGE
+
     def remember_checkpoint(self, robot: Robot) -> None:
         if robot.grounded and robot.y == 0 and robot.x + HALF_WIDTH <= GAP_LEFT:
             robot.checkpoint_x = max(robot.checkpoint_x, robot.x)
@@ -221,7 +224,8 @@ def _move(world: World, role: str, control: TickInput, solids: tuple[Solid, ...]
     if control.direction:
         robot.facing = control.direction
         moving_right = control.direction > 0
-        wall = (RIGHT_EDGE - HALF_WIDTH, 'right_wall') if moving_right else (LEFT_EDGE + HALF_WIDTH, 'left_wall')
+        left_edge, right_edge = world.horizontal_bounds()
+        wall = (right_edge - HALF_WIDTH, 'right_wall') if moving_right else (left_edge + HALF_WIDTH, 'left_wall')
         faces = [wall]
         for solid in solids:
             if _overlaps(robot.y, robot.y + HEIGHT, solid.bottom, solid.top):

@@ -188,6 +188,35 @@ test('adaptive windows update the illustrated spectator and all three feeds', {t
   assert.equal(await page.locator('#ticks-saved').textContent(), '');
 });
 
+test('relay walk makes room for the service point and reaches extraction', {timeout: 65000}, async t => {
+  const origin = await server(t, 'two-route', '--relay-walk', '--adaptive', '--discussion', 'unanimous',
+    '--viable-route', 'right', '--first-callout-delay', '0');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('#scene-heading').filter({hasText: 'relay walk'}).waitFor();
+  assert.match(await page.locator('#goal-description').textContent(), /service the exit relay/);
+  await page.locator('#start').click();
+  await page.locator('#result:visible').filter({hasText: 'Checkpoint complete'}).waitFor({timeout: 45000});
+  const journal = await events(page);
+  const consequence = journal.find(row => row.event_kind === 'relay_powered');
+  assert.ok(consequence);
+  const decision = journal.find(row => row.kind === 'discussion' && row.window === consequence.window);
+  assert.equal(decision.reason, 'requested');
+  assert.equal(decision.skipped, false);
+  const last = journal.find(row => row.kind === 'result');
+  assert.equal(last.world.two_route.routes.right.exit, 40 * 256);
+  assert.equal(last.world.two_route.relay.x, 36 * 256);
+  assert.equal(last.world.two_route.relay.opened, true);
+  assert.ok(last.world.robots.SPECTRA.x >= 39 * 256);
+  assert.ok(await page.evaluate(() => {
+    const stage = document.querySelector('#stage-viewport').getBoundingClientRect();
+    return [...document.querySelectorAll('.robot-art')].every(robot => {
+      const rect = robot.getBoundingClientRect();
+      return rect.width > 0 && rect.left >= stage.left && rect.right <= stage.right;
+    });
+  }), 'The room overview must still frame the robots after the extended walk');
+  await screenshot(page, 'relay-walk-finished');
+});
+
 test('adaptive Raised Span keeps its pacing through a fullscreen camera change', {timeout: 60000}, async t => {
   const origin = await server(t, 'reactive', '--adaptive');
   const page = await pageFor(t, origin, {width: 1280, height: 850});

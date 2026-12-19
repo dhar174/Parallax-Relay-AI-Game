@@ -16,6 +16,7 @@ from ..protocol import ROLES
 from ..provenance import collect_environment, collect_source
 from ..rooms import get_room
 from .coordination import Coordinator, CoordinationStop, FULL_PHASES, REDUCED_PHASES
+from .fixture_transport import relay_rehearsal_agents
 from .journal import Journal
 from .manual import ManualAgent, ManualControls
 from .observations import actors, observe
@@ -23,7 +24,7 @@ from .discussion import POLICIES, public_travel
 from .pacing import Policy, Settlement
 from .physics import EXIT_X, FAR_BANK, TILE, initial_world, step
 from .players import ReactiveAgent
-from .settings import comparison_options, make_live_agents
+from .settings import RELAY_PROFILE, comparison_options, make_live_agents
 from . import two_route
 from .wire import contract_identity
 
@@ -32,25 +33,33 @@ class Session:
     def __init__(self, out: Path, mode, settings, *, profile=None, paced=True, latency='demo', run_id=None,
                  outer_deadline=None, trial: two_route.Trial | None = None, viable_route: str | None = None,
                  adaptive: bool = False, discussion=None, compact=False, comparison_arm=None):
-        if mode not in {'reactive', 'manual', 'baseline', 'test', 'live', 'two-route'}:
+        if mode not in {'reactive', 'manual', 'baseline', 'test', 'live', 'two-route', 'relay-test'}:
             raise ValueError('Unknown source')
-        if comparison_arm is not None:
+        relay_profile = mode in ('live', 'relay-test') and profile is not None and profile.name == RELAY_PROFILE
+        if mode == 'relay-test' and not relay_profile:
+            raise ValueError('The rehearsal requires the bounded relay profile')
+        if relay_profile:
+            if comparison_arm is not None or compact or trial is not None or discussion not in POLICIES:
+                raise ValueError('The relay profile requires one discussion policy and full history')
+            adaptive = True
+        elif comparison_arm is not None:
             if mode != 'live' or profile is None or adaptive or compact or discussion or trial is not None:
                 raise ValueError('A live comparison arm owns its scheduling and context options')
             adaptive, compact = comparison_options(profile.name, comparison_arm)
         elif adaptive and (mode in ('live', 'baseline') or settings.clock_mode != 'freeze'):
             raise ValueError('Adaptive windows require offline physics with a frozen discussion clock')
         if discussion is not None:
-            if (discussion not in POLICIES or not adaptive or mode not in ('reactive', 'two-route')
+            if (discussion not in POLICIES or not adaptive or (not relay_profile and mode not in ('reactive', 'two-route'))
                     or settings.communication_rounds != 1 or settings.window_ticks != 120
                     or settings.max_attempts != 1 or settings.action_points != 8 or settings.max_commands != 4):
                 raise ValueError('Discussion policies require offline adaptive single-broadcast physics')
-        elif comparison_arm is None and (compact or (trial and trial.extended_walk)):
+        elif comparison_arm is None and (compact or (trial and (trial.extended_walk or trial.relay_walk))):
             raise ValueError('Compact context and travel fixtures require a discussion policy')
         self.comparison_arm = comparison_arm
         self.discussion = discussion
         self.compact = compact
-        experiment = {} if not discussion else dict(discussion=discussion, context='compact' if compact else 'current')
+        context = 'full' if relay_profile else ('compact' if compact else 'current')
+        experiment = {} if not discussion else dict(discussion=discussion, context=context)
         self.window_policy = Policy.SHORT if adaptive else Policy.FIXED
         if (mode == 'two-route') != (trial is not None):
             raise ValueError('Two-route configuration requires the offline two-route mode')
@@ -58,7 +67,7 @@ class Session:
                       or settings.window_ticks != 120 or settings.action_points != 8
                       or settings.max_commands != 4 or settings.max_attempts != 1):
             raise ValueError('The two-route fixture requires the fixed broadcast and action settings')
-        if (mode == 'live') != (profile is not None):
+        if (mode in ('live', 'relay-test')) != (profile is not None):
             raise ValueError('Live execution requires the named live profile')
         if profile is not None and settings != profile.settings:
             raise ValueError('Live settings must match the named profile')
@@ -80,7 +89,12 @@ class Session:
         self.trial = trial
         route = trial.viable_route if trial else viable_route
         self.two_route = route is not None
-        self.world = two_route.initial_world(route) if self.two_route else initial_world()
+        relay_walk = relay_profile or (trial is not None and trial.relay_walk)
+        if self.two_route:
+            version = two_route.RELAY_ROOM_VERSION if relay_walk else two_route.ROOM_VERSION
+            self.world = two_route.initial_world(route, room_version=version)
+        else:
+            self.world = initial_world()
         self._durable_view = self.world.snapshot() if mode != 'baseline' else None
         self._start_lock = Lock()
         self._done = Event()
@@ -96,11 +110,11 @@ class Session:
         self._sample_descriptions = {}
         self._latest_view = None
         self._feedback = {role: deque(maxlen=6) for role in ROLES}
-        initial_config = {'version': two_route.ROOM_VERSION, 'viable_route': route} if self.two_route else None
+        initial_config = {'version': self.world.room_version, 'viable_route': route} if self.two_route else None
         if mode != 'baseline':
             self.journal.record_initial(self.world, room=initial_config)
         if self.two_route:
-            room_name, room_version = two_route.ROOM_NAME, two_route.ROOM_VERSION
+            room_name, room_version = self.world.room_name, self.world.room_version
         elif mode == 'baseline':
             room_name, room_version = 'Split Span', 'split-span-turn-v1'
         else:
@@ -133,7 +147,8 @@ class Session:
                              room_version=room_version,
                              player_feed=feed_identity(),
                              contract=None if mode == 'baseline' else contract_identity(
-                                 two_route=bool(viable_route or (discussion and trial)), experiment=bool(discussion)),
+                                 two_route=bool(viable_route or (discussion and trial)), experiment=bool(discussion),
+                                 relay_walk=relay_walk),
                              source=collect_source(Path(__file__).resolve().parents[2]),
                              environment=collect_environment(),
                              players={r: self._source(r) for r in ROLES},
@@ -143,7 +158,8 @@ class Session:
     def _source(self, role):
         if self.profile:
             player = self.profile.players[role]
-            source = {'source': 'live_model', 'provider': player.provider, 'model': player.model}
+            source = {'source': 'offline_test_transport' if self.mode == 'relay-test' else 'live_model',
+                      'provider': player.provider, 'model': player.model}
             if player.thinking_level is not None:
                 source['thinking_level'] = player.thinking_level
             return source
@@ -319,7 +335,9 @@ class Session:
 
     async def _play_physics(self, deadline):
         delays = (0.15, 0.85, 0.45) if self.paced else (0., 0., 0.)
-        if self.profile:
+        if self.mode == 'relay-test':
+            agents = relay_rehearsal_agents(self.profile)
+        elif self.profile:
             agents = make_live_agents(self.profile)
         elif self.trial:
             agents = {
@@ -410,20 +428,21 @@ class Session:
 
     async def _coordinate(self, coordinator, observations, window, deadline):
         if self.settings.clock_mode == 'freeze':
+            options = {}
             if self.discussion:
-                # These are the same actors, exit lamps and surfaces drawn for every role.
-                bank, exit_x = FAR_BANK, EXIT_X
+                # Use the public geometry, poses, resources and current objective.
+                bank = FAR_BANK
+                target = EXIT_X if self.world.exit_unlocked else None
                 if self.two_route and self.world.powered_route:
-                    route = two_route.ROUTES[self.world.powered_route]
-                    bank, exit_x = route.bank, route.exit
-                travel = public_travel(actors(self.world), bank, exit_x if self.world.exit_unlocked else None,
-                                       self.world.energy, self.world.coolant)
-                return await coordinator.coordinate(observations, window, deadline, travel=travel)
-            if self.comparison_arm is None:
-                return await coordinator.coordinate(observations, window, deadline)
+                    bank = self.world.routes[self.world.powered_route].bank
+                    target = self.world.travel_target()
+                options['travel'] = public_travel(actors(self.world), bank, target,
+                                                  self.world.energy, self.world.coolant)
+            if self.comparison_arm is None and self.room_version != two_route.RELAY_ROOM_VERSION:
+                return await coordinator.coordinate(observations, window, deadline, **options)
             started = time.monotonic()
             try:
-                result = await coordinator.coordinate(observations, window, deadline)
+                result = await coordinator.coordinate(observations, window, deadline, **options)
             except (CoordinationStop, asyncio.CancelledError):
                 self.journal.private('decision_pause', window=window, completed=False,
                                      seconds=time.monotonic() - started)

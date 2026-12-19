@@ -68,16 +68,19 @@ class Field:
     feet: tuple[tuple[str, int, int], ...]
     exits: tuple[tuple[int, int, bool], ...]
     columns: tuple[int, ...]
+    column_start: int = 0
 
     @classmethod
     def project(cls, viewport, floor, actors, surfaces, exits):
         def height(y):
             return floor - round(y * viewport.scale)
 
+        first_column = -(-viewport.left // UNIT)
         return cls(tuple((viewport.x(a), viewport.x(b), height(y)) for a, b, y in surfaces),
                    tuple((a.role, viewport.x(a.x), height(a.y)) for a in actors),
                    tuple((viewport.x(x), height(y), lit) for x, y, lit in exits),
-                   tuple(viewport.x(i) for i in range(0, viewport.right, UNIT)))
+                   tuple(viewport.x(i) for i in range(first_column * UNIT, viewport.right, UNIT)),
+                   first_column)
 
     def blocked(self):
         return [exit_lamp_bounds(y, x) for x, y, _ in self.exits] + [(0, 240, W, H)]
@@ -88,9 +91,10 @@ class Field:
         draw = ImageDraw.Draw(image)
         line, text = ('#554a6d', '#c5c2dd') if thermal else ('#475e72', '#bdcfdd')
         draw.line((self.columns[0], 265, self.columns[-1], 265), fill=line)
-        for column, x in enumerate(self.columns):
+        for column, x in enumerate(self.columns, self.column_start):
             draw.line((x, 263, x, 267), fill=text)
-            draw.text((x, 279), str(column), fill=text, font_size=13, anchor='mm')
+            if len(self.columns) <= 25 or column % 2 == 0:
+                draw.text((x, 279), str(column), fill=text, font_size=13, anchor='mm')
         if thermal and len(self.exits) == 2:
             # PYRA can follow the visible FLUX contact if its callout was missed.
             x = next(x for role, x, _ in self.feet if role == 'FLUX')

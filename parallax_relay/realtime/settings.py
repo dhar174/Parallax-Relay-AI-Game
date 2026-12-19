@@ -52,8 +52,13 @@ class Settings(BaseModel):
 _V2_SETTINGS = Settings(max_windows=7, communication_rounds=1, max_calls=42)
 # Each name fixes the limits, FLUX model, and requested thinking level.
 TWO_ROUTE_PROFILE = 'dev-two-route-hydrogen-v1'
+RELAY_PROFILE = 'dev-relay-walk-hydrogen-v1'
+TWO_ROUTE_PROFILES = (TWO_ROUTE_PROFILE, RELAY_PROFILE)
+RELAY_WINDOWS = 14
 _LIVE_PROFILES = {
     TWO_ROUTE_PROFILE: (Settings(max_windows=5, communication_rounds=1, max_calls=30), 'gemini-4-hydrogen', 'low'),
+    RELAY_PROFILE: (Settings(max_windows=RELAY_WINDOWS, communication_rounds=1, max_calls=RELAY_WINDOWS * 6,
+                             wall_seconds=300.0, max_estimated_cost_usd=2.0), 'gemini-4-hydrogen', 'low'),
     'dev-bridge-live-v1': (Settings(), 'gemini-3.5-flash-lite', None),
     'dev-bridge-live-v2': (_V2_SETTINGS, 'gemini-3.5-flash-lite', None),
     'dev-bridge-hydrogen-v2': (_V2_SETTINGS, 'gemini-4-hydrogen', 'low'),
@@ -113,7 +118,7 @@ class Profile(BaseModel):
         return self
 
     def validate_route(self, route: str | None) -> None:
-        if self.name == TWO_ROUTE_PROFILE:
+        if self.name in TWO_ROUTE_PROFILES:
             if route not in ('left', 'right'):
                 raise ValueError('The two-route profile requires a circuit selection')
         elif route is not None:
