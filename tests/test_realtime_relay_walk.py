@@ -18,8 +18,11 @@ from parallax_relay.realtime import two_route
 from parallax_relay.realtime import session as driver
 from parallax_relay.realtime import __main__ as cli
 from parallax_relay.realtime.discussion import POLICIES
+from parallax_relay.realtime.pacing import Policy, Settlement
+from parallax_relay.realtime.recovery import save_receipt
 from parallax_relay.realtime.settings import RELAY_PROFILE, Settings, load_profile
 from scripts.compare_relay_walk import compare, prepare
+from scripts.report_latency_comparison import read_arm
 
 
 class RelayWalkTests(unittest.TestCase):
@@ -51,6 +54,17 @@ class RelayWalkTests(unittest.TestCase):
                   redirect_stderr(StringIO())):
                 self.assertEqual(cli._live_child(), 2)
                 run.assert_not_called()
+
+    def test_circuit_feed_labels_use_physical_columns(self):
+        for version in two_route.RELAY_ROOM_VERSIONS:
+            with self.subTest(version=version):
+                world = two_route.initial_world('right', room_version=version)
+                flux_view = two_route.flux_view
+                flux_view.render_circuits.cache_clear()
+                with patch.object(flux_view, '_draw_status', wraps=flux_view._draw_status) as draw:
+                    two_route.observe(world, 'FLUX', 1, settings=Settings())
+                self.assertEqual([call.args[2] for call in draw.call_args_list],
+                                 [route.motor // two_route.p.TILE for route in world.routes.values()])
 
     def test_private_heat_controls_real_relay(self):
         for route, hot in [('left', False), ('right', True)]:
@@ -87,6 +101,55 @@ class RelayWalkTests(unittest.TestCase):
                 self.assertEqual(world.operate_motor('FLUX', 'REROUTE', world.surfaces())['kind'], 'relay_powered')
                 self.assertTrue(world.exit_unlocked)
                 self.assertEqual(world.travel_target(), world.routes[route].exit)
+
+    def test_stationary_relay_service_settles_after_six_quiet_ticks(self):
+        for route in ('left', 'right'):
+            with self.subTest(route=route):
+                world = two_route.initial_world(route, room_version=two_route.RELAY_ROOM_VERSION)
+                world.bridge_powered = world.shard_collected = True
+                world.powered_route = route
+                for robot in world.robots.values():
+                    robot.x = world.relay_x
+                    robot.y = two_route.p.BANK_HEIGHT
+                    robot.grounded = True
+                wait = {'kind': 'WAIT', 'ticks': 1}
+                programs = {'SPECTRA': [wait], 'FLUX': [{'kind': 'REROUTE'}],
+                            'PYRA': [{'kind': 'VENT'}] if route == 'right' else [wait]}
+                settlement = Settlement(Policy.SHORT, world, programs)
+                for offset in range(7):
+                    events = two_route.p.step(world, programs, offset)
+                    self.assertEqual(settlement.ready(world, events), offset == 6)
+                self.assertTrue(world.relay_opened)
+
+    def test_live_relay_report_requires_successful_supervision(self):
+        profile = load_profile(RELAY_PROFILE)
+        with TemporaryDirectory() as temp:
+            out = Path(temp) / 'every'
+            session = driver.Session(out, 'relay-test', profile.settings, profile=profile,
+                                     viable_route='right', discussion='every', paced=False)
+            self.assertTrue(session.start())
+            try:
+                result = session.wait()
+            finally:
+                session.close()
+            self.assertTrue(result['completed'])
+            self.assertTrue(read_arm(out, 'every')[0]['completed'])
+            configurations = [row['data'] for row in map(json.loads, (out / 'private.jsonl').read_bytes().splitlines())
+                              if row['kind'] == 'configuration']
+            self.assertEqual([row['context'] for row in configurations],
+                             [cli.check_profile(profile, viable_route='right', discussion='every')['context']])
+
+            # Use the synthetic recording to exercise only the live receipt gate.
+            (out / 'result.json').write_text(json.dumps(dict(result, mode='live')), encoding='utf-8')
+            summary, _ = read_arm(out, 'every')
+            self.assertTrue(summary['replay_verified'] and summary['extracted'])
+            self.assertFalse(summary['completed'] or summary['supervision_verified'])
+            save_receipt(out, dict(version=1, run_id=result['run_id'], discussion='every',
+                                   viable_route='right', supervisor_stop_reason='completed',
+                                   exit_code=0, child_exit_code=0, wall_seconds=9.0))
+            summary, _ = read_arm(out, 'every')
+            self.assertTrue(summary['completed'] and summary['supervision_verified'])
+            self.assertEqual(summary['supervised_seconds'], 9.0)
 
     def test_full_rehearsal_matrix_uses_mock_http_and_recovers_at_relay(self):
         profile = load_profile(RELAY_PROFILE)

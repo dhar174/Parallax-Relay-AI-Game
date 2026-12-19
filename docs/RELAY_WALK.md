@@ -72,7 +72,9 @@ python scripts/compare_relay_walk.py report --root runs/relay-full --full
 ```
 
 The report checks the recording identity, tested source, route, roster,
-settings, synchronized phase coverage, and completion. Keep the public
+settings, synchronized phase coverage, and completion. A live timing
+comparison requires a matching supervisor receipt with a successful exit.
+The report shows verified extraction separately. Keep the public
 regroup votes and relay service events together in the evidence review.
 A run can safely reach the relay because of the mandatory barrier even if
 PYRA never requests a regroup. Score proactive regrouping separately

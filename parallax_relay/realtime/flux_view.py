@@ -248,6 +248,7 @@ def render_circuits(field: Field, circuits: tuple[Circuit, ...], cells: tuple[tu
     preferred = [(role, (x, y), (x, y - 12)) for role, x, y in field.feet]
     _draw_signatures(image, tuple(place_tags(preferred, blocked, _TAG_SIZE)))
     for i, c in enumerate(circuits):
-        _draw_status(ImageDraw.Draw(image), c, field.columns.index(c.motor), centers[i])
+        column = field.column_start + field.columns.index(c.motor)
+        _draw_status(ImageDraw.Draw(image), c, column, centers[i])
         _draw_power(image, c.powered, cells if i == 0 else (), c.motor, c.near, c.far, c.height)
     return field.finish(image, thermal=False)

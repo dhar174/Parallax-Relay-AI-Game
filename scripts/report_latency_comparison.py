@@ -106,11 +106,12 @@ def read_arm(folder, arm):
     config = one_or_none(private_data(private, 'configuration'))
     adaptive, compact = (True, False) if relay_walk else COMPARISON_ARMS[arm]
     profile_name = RELAY_PROFILE if relay_walk else TWO_ROUTE_PROFILE
+    expected_contexts = ('full', 'current') if relay_walk else ('compact' if compact else 'full',)
     if config:
         require(config['discussion' if relay_walk else 'comparison_arm'] == arm
                 and config['profile'] == profile_name
                 and (not relay_walk or config['room_version'] in RELAY_ROOM_VERSIONS)
-                and config['context'] == ('compact' if compact else 'current' if relay_walk else 'full')
+                and config['context'] in expected_contexts
                 and config['window_policy'] == (Policy.SHORT if adaptive else Policy.FIXED).value,
                 'Unexpected comparison configuration')
         if receipt:
@@ -140,8 +141,14 @@ def read_arm(folder, arm):
     budget_row = one_or_none(private_data(private, 'budget'))
     budget = budget_row['summary'] if budget_row else None
     accounting = (receipt.get('accounting') or {}) if receipt else {}
-    finished = bool(verified and result['completed'] and end and (not receipt or receipt['exit_code'] == 0)
-                    and not interrupted)
+    supervision_verified = bool(receipt and stop == 'completed'
+                                and receipt.get('exit_code') == 0 and receipt.get('child_exit_code') == 0)
+    if relay_walk and result and result['mode'] == 'live':
+        successful_exit = supervision_verified
+    else:
+        successful_exit = not receipt or receipt.get('exit_code') == 0
+    extracted = bool(verified and result['completed'] and end)
+    finished = extracted and successful_exit and not interrupted
     decisions = [row for row in events if row['kind'] == 'discussion'] if relay_walk else []
     skipped_discussions = {row['window'] for row in decisions if row['skipped']}
     if finished:
@@ -206,6 +213,8 @@ def read_arm(folder, arm):
                     for row in events if row['kind'] == 'consequence' and row['event_kind'] in MILESTONES],
     )
     if relay_walk:
+        summary['extracted'] = extracted
+        summary['supervision_verified'] = supervision_verified
         summary['discussion_decisions'] = [
             {k: row[k] for k in ('window', 'reason', 'skipped')} for row in decisions]
         summary['regroup_votes'] = [

@@ -58,7 +58,8 @@ class Session:
         self.comparison_arm = comparison_arm
         self.discussion = discussion
         self.compact = compact
-        experiment = {} if not discussion else dict(discussion=discussion, context='compact' if compact else 'current')
+        context = 'full' if relay_profile else ('compact' if compact else 'current')
+        experiment = {} if not discussion else dict(discussion=discussion, context=context)
         self.window_policy = Policy.SHORT if adaptive else Policy.FIXED
         if (mode == 'two-route') != (trial is not None):
             raise ValueError('Two-route configuration requires the offline two-route mode')

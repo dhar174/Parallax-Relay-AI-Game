@@ -35,8 +35,8 @@ class Settlement:
     def ready(self, world: physics.World, events: list[dict]) -> bool:
         if self.required is None or world.completed:
             return False
-        self.interacted |= any(e['kind'] in ('vented', 'rerouted', 'shard_collected', 'cell_collected')
-                               for e in events)
+        self.interacted |= any(e['kind'] in ('vented', 'rerouted', 'shard_collected', 'cell_collected',
+                                             'relay_vented', 'relay_powered') for e in events)
         elapsed = world.tick - self.start
         # No acceleration for idle, blocked-only, or out-and-back windows.
         progressed = self.interacted or _positions(world) != self.initial
