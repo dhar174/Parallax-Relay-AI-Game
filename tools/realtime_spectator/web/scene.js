@@ -482,7 +482,9 @@ export class Scene {
     ctx.fillStyle = '#493c28';
     const bounds = roomBounds(world);
     const lastColumn = Math.floor(bounds.right), firstColumn = Math.ceil(bounds.left);
-    for (let col = firstColumn; col <= lastColumn; col += world?.two_route?.relay ? 2 : 1) {
+    const labelWidth = Math.max(ctx.measureText(String(firstColumn)).width, ctx.measureText(String(lastColumn)).width);
+    const columnStep = Math.max(world?.two_route?.relay ? 2 : 1, Math.ceil((labelWidth + 8) / tile));
+    for (let col = Math.ceil(firstColumn / columnStep) * columnStep; col <= lastColumn; col += columnStep) {
       const raised = world?.two_route ? col <= 2 || col >= 10 : col > 7;
       ctx.fillText(String(col), x(col * 256), y(raised ? high : 0) + tile * .37 + 9);
     }

@@ -191,7 +191,7 @@ def main(argv=None):
     travel.add_argument('--travel-checkpoints', action='store_true', default=None,
                         help='Two-route extended walk with a private regroup cue and missed broadcast.')
     travel.add_argument('--relay-walk', action='store_true', default=None,
-                        help='Offline extended banks with an interactive exit relay.')
+                        help='Play the offline relay walk with adaptive windows and full discussion by default.')
     parser.add_argument('--adaptive', action='store_true',
                         help='End offline action windows after six quiet ticks with all robots settled.')
     parser.add_argument('--windows', type=int, dest='max_windows')
@@ -212,6 +212,9 @@ def main(argv=None):
     parser.add_argument('--stop-flux-at-fork', action='store_true', default=None,
                         help='Keep FLUX at its starting spot between the motors in the offline two-route room.')
     args = parser.parse_args(argv)
+    if args.offline == 'two-route' and args.relay_walk:
+        args.adaptive = True
+        args.discussion = args.discussion or 'every'
     overrides = {k: getattr(args, k) for k in ('clock_mode', 'window_ticks', 'max_windows',
                 'action_points', 'phase_timeout_seconds', 'communication_rounds') if getattr(args, k) is not None}
     if bool(args.profile) != bool(args.check or args.live or args.rehearse_relay):

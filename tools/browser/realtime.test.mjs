@@ -183,25 +183,44 @@ test('adaptive windows update the illustrated spectator and all three feeds', {t
   await screenshot(page, 'adaptive-mobile');
   const prior = await page.locator('#run-id').textContent();
   await page.locator('#start').click();
-  await page.locator('#pacing:visible').filter({hasText: 'Up to 120 ticks'}).waitFor();
-  assert.notEqual(await page.locator('#run-id').textContent(), prior);
-  assert.equal(await page.locator('#ticks-saved').textContent(), '');
+  await page.waitForFunction(previous => {
+    const text = document.querySelector('#run-id').textContent;
+    return text.startsWith('Run ') && text !== previous && Number(document.querySelector('#tick').textContent) > 0;
+  }, prior);
+  assert.equal(await page.locator('#result').isVisible(), false);
 });
 
 test('relay walk makes room for the service point and reaches extraction', {timeout: 65000}, async t => {
-  const origin = await server(t, 'two-route', '--relay-walk', '--adaptive', '--discussion', 'unanimous',
-    '--viable-route', 'right', '--first-callout-delay', '0');
+  const origin = await server(t, 'two-route', '--relay-walk', '--viable-route', 'right', '--first-callout-delay', '0');
   const page = await pageFor(t, origin, {width: 1280, height: 850});
   await page.locator('#scene-heading').filter({hasText: 'relay walk'}).waitFor();
   assert.match(await page.locator('#goal-description').textContent(), /service the exit relay/);
+  const requested = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route(origin + 'api/feed/PYRA/2', async route => {
+    requested.resolve();
+    await release.promise;
+    await route.continue();
+  });
+  await page.locator('#sensor-select').selectOption('PYRA');
   await page.locator('#start').click();
+  try {
+    await requested.promise;
+    await page.locator('#sensor-caption').filter({hasText: /Window 1.*Updating/}).waitFor();
+    assert.match(await page.locator('#sensor-image:visible').getAttribute('alt'), /window 1/);
+    await page.locator('#sensor-select').selectOption('SPECTATOR');
+  } finally {
+    release.resolve();
+  }
   await page.locator('#result:visible').filter({hasText: 'Checkpoint complete'}).waitFor({timeout: 45000});
+  assert.ok(await page.locator('#result').evaluate(node => node.getBoundingClientRect().bottom < innerHeight));
   const journal = await events(page);
   const consequence = journal.find(row => row.event_kind === 'relay_powered');
   assert.ok(consequence);
   const decision = journal.find(row => row.kind === 'discussion' && row.window === consequence.window);
-  assert.equal(decision.reason, 'requested');
   assert.equal(decision.skipped, false);
+  const discussions = journal.filter(row => row.kind === 'discussion');
+  assert.ok(discussions.length > 0 && discussions.every(row => row.policy === 'every' && !row.skipped));
   const last = journal.find(row => row.kind === 'result');
   assert.equal(last.world.two_route.routes.right.exit, 40 * 256);
   assert.equal(last.world.two_route.relay.x, 36 * 256);
@@ -359,11 +378,12 @@ test('reactive spectator waits for Start and runs multiple real windows', {timeo
   const latestFirst = await latestGroup.locator('article').first().locator('p').textContent();
   assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), latestFirst);
   const finishedRun = await page.locator('#run-id').textContent();
-  await page.getByRole('button', {name: 'Restart Match'}).click();
-  await page.locator('#tick').filter({hasText: /^0$/}).waitFor();
-  assert.notEqual(await page.locator('#run-id').textContent(), finishedRun);
+  await page.getByRole('button', {name: 'Play again'}).click();
+  await page.waitForFunction(previous => {
+    const text = document.querySelector('#run-id').textContent;
+    return text.startsWith('Run ') && text !== previous && Number(document.querySelector('#tick').textContent) > 0;
+  }, finishedRun);
   assert.equal(await page.locator('#result').isVisible(), false);
-  assert.equal(await page.getByRole('button', {name: 'Start match'}).isEnabled(), true);
 });
 
 for (const [name, viewport, reduced] of [

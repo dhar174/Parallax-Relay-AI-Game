@@ -84,12 +84,17 @@ class SpectatorServer(ThreadingHTTPServer):
                     return 403, {'error': 'Restart is available only in the offline viewer.'}
                 if status['status'] == 'idle':
                     return 409, {'error': 'The match is already ready to start.'}
+                play_again = data.get('start', False)
+                if play_again and (status['status'] != 'ended' or mode == 'manual'):
+                    return 409, {'error': 'Play again is available after an automatic match ends.'}
                 if status['status'] == 'running':
                     session.close()
                     if session.status()['status'] != 'ended':
                         return 409, {'error': 'The previous match is still stopping. Try again shortly.'}
                 replacement = self.new_session()
                 self.session = replacement
+                if play_again and not replacement.start():
+                    return 409, {'error': 'The new match could not start. Select Start match to try again.'}
                 return 200, {'run_id': replacement.status()['run_id']}
             if mode != 'manual':
                 return 403, {'error': 'Plans can be submitted only in manual mode.'}
@@ -275,7 +280,10 @@ class SpectatorHandler(BaseHTTPRequestHandler):
             self._error(400, 'Expected a bounded UTF-8 JSON object with a valid length.')
             return
         if self.path in ('/api/start', '/api/restart'):
-            valid_id = body.keys() == {'run_id'} and isinstance(body['run_id'], str) and bool(body['run_id'])
+            fields = {'run_id'}
+            if self.path == '/api/restart' and 'start' in body and type(body['start']) is bool:
+                fields.add('start')
+            valid_id = body.keys() == fields and isinstance(body['run_id'], str) and bool(body['run_id'])
             if not (valid_id or self.path == '/api/start' and not body):
                 self._error(400, 'Expected the current match ID.')
                 return
