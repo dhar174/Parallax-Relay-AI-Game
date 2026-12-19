@@ -24,11 +24,13 @@ from .wire import TWO_ROUTE_HUD
 
 ROOM_VERSION = 'two-route-physics-v1'
 ROOM_NAME = 'Two-route development room'
-RELAY_ROOM_VERSION = 'two-route-relay-walk-v1'
+LEGACY_RELAY_ROOM_VERSION = 'two-route-relay-walk-v1'
+RELAY_ROOM_VERSION = 'two-route-relay-walk-v2'
+RELAY_ROOM_VERSIONS = (LEGACY_RELAY_ROOM_VERSION, RELAY_ROOM_VERSION)
 RELAY_ROOM_NAME = 'Two Route relay walk'
-RELAY_EXTENSION = 12 * p.TILE
-RELAY_OFFSET = 8 * p.TILE
-RELAY_READ_RANGE = 3 * p.TILE
+RELAY_EXTENSION = 28 * p.TILE
+RELAY_EXIT_GAP = 4 * p.TILE
+RELAY_READ_RANGE = 22 * p.TILE
 CENTER = 6 * p.TILE
 START_BANK = p.Solid('island', 9 * p.TILE // 2, 15 * p.TILE // 2, p.FALL_LIMIT - p.HEIGHT, 0)
 MOTOR_REACH = p.TILE // 2
@@ -64,14 +66,18 @@ ROUTES = {
                    p.Solid('right_deck', START_BANK.right, 10 * p.TILE, p.DECK.bottom, 0)),
 }
 BANKS = (ROUTES['left'].bank, START_BANK, ROUTES['right'].bank)
-RELAY_ROUTES = {
-    name: replace(route, exit=route.exit + route.direction * RELAY_EXTENSION,
-                  bank=(replace(route.bank, left=route.bank.left - RELAY_EXTENSION) if route.direction < 0
-                        else replace(route.bank, right=route.bank.right + RELAY_EXTENSION)))
-    for name, route in ROUTES.items()
-}
-RELAY_BANKS = (RELAY_ROUTES['left'].bank, START_BANK, RELAY_ROUTES['right'].bank)
-RELAY_VIEWPORT = Viewport(p.LEFT_EDGE - RELAY_EXTENSION, p.RIGHT_EDGE + RELAY_EXTENSION)
+def _relay_geometry(extension):
+    routes = {
+        name: replace(route, exit=route.exit + route.direction * extension,
+                      bank=(replace(route.bank, left=route.bank.left - extension) if route.direction < 0
+                            else replace(route.bank, right=route.bank.right + extension)))
+        for name, route in ROUTES.items()
+    }
+    return (routes, (routes['left'].bank, START_BANK, routes['right'].bank),
+            Viewport(p.LEFT_EDGE - extension, p.RIGHT_EDGE + extension))
+
+
+RELAY_ROUTES, RELAY_BANKS, RELAY_VIEWPORT = _relay_geometry(RELAY_EXTENSION)
 _SURFACES = {solid.name: solid.name.replace('_', ' ')
              for solid in (*BANKS, ROUTES['left'].deck, ROUTES['right'].deck)}
 
@@ -195,6 +201,7 @@ class RelayWalkWorld(TwoRouteWorld):
     viewport = RELAY_VIEWPORT
     room_name = RELAY_ROOM_NAME
     room_version = RELAY_ROOM_VERSION
+    relay_read_range = RELAY_READ_RANGE
 
     def horizontal_bounds(self) -> tuple[int, int]:
         return self.viewport.left, self.viewport.right
@@ -207,14 +214,14 @@ class RelayWalkWorld(TwoRouteWorld):
     def relay_x(self) -> int | None:
         if self.powered_route is None:
             return None
-        route = ROUTES[self.powered_route]
-        return route.exit + route.direction * RELAY_OFFSET
+        route = self.routes[self.powered_route]
+        return route.exit - route.direction * RELAY_EXIT_GAP
 
     def relay_reading(self, role):
         robot = self.robots[role]
         if (role == 'PYRA' and self.shard_collected and not self.relay_opened and self.relay_x is not None
                 and robot.grounded and robot.y == p.BANK_HEIGHT
-                and abs(robot.x - self.relay_x) <= RELAY_READ_RANGE):
+                and abs(robot.x - self.relay_x) <= self.relay_read_range):
             return self.relay_heat
         return None
 
@@ -265,14 +272,23 @@ class RelayWalkWorld(TwoRouteWorld):
         return {**super().replay_state(), 'relay_heat': self.relay_heat}
 
 
+class LegacyRelayWalkWorld(RelayWalkWorld):
+    """Restore version 1 geometry when replaying recorded runs."""
+
+    routes, banks, viewport = _relay_geometry(12 * p.TILE)
+    room_version = LEGACY_RELAY_ROOM_VERSION
+    relay_read_range = 3 * p.TILE
+
+
 def initial_world(viable_route: str, *, room_version=ROOM_VERSION) -> TwoRouteWorld:
     if viable_route not in ROUTES:
         raise ValueError('Unknown viable route')
     spawns = {role: CENTER + offset for role, offset in START_OFFSETS.items()}
     robots = {role: p.Robot(x, x) for role, x in spawns.items()}
-    if room_version == RELAY_ROOM_VERSION:
+    if room_version in RELAY_ROOM_VERSIONS:
+        world_class = RelayWalkWorld if room_version == RELAY_ROOM_VERSION else LegacyRelayWalkWorld
         heat = p.HEAT_LIMIT if viable_route == 'right' else p.HEAT_LIMIT - p.REROUTE_HEAT
-        return RelayWalkWorld(robots, viable_route=viable_route, relay_heat=heat)
+        return world_class(robots, viable_route=viable_route, relay_heat=heat)
     if room_version != ROOM_VERSION:
         raise ValueError('Unknown Two Route room version')
     return TwoRouteWorld(robots, viable_route=viable_route)
@@ -395,8 +411,9 @@ def sensor_description(world: TwoRouteWorld, role: str) -> str:
 def _read_circuit(observation: Observation, routes: dict) -> str:
     with Image.open(BytesIO(observation.image_png)) as image:
         viewport = RELAY_VIEWPORT if 'service_relay' in observation.hud else VIEWPORT
-        closed = [name for name, route in routes.items()
-                  if image.getpixel((viewport.x(route['motor']), 47)) == ImageColor.getrgb(flux_view._MINT)]
+        centers = flux_view.circuit_status_centers(tuple(viewport.x(route['motor']) for route in routes.values()))
+        closed = [name for name, x in zip(routes, centers)
+                  if image.getpixel((x, 47)) == ImageColor.getrgb(flux_view._MINT)]
     if len(closed) != 1:
         raise ValueError('Expected one closed circuit on the FLUX feed')
     return closed[0]
@@ -443,7 +460,7 @@ def _relay_plan(request, relay, route):
     limit = p.EXIT_RADIUS if relay['opened'] else p.DRIVE - 1
     if abs(x - target) > limit:
         action = _run_to(x, target)
-        action['ticks'] = min(32, action['ticks'])
+        action['ticks'] = min(64, action['ticks'])
         return [action]
     if not relay['opened']:
         heat = hud.get('your_relay_heat')
@@ -565,7 +582,9 @@ class TrialAgent:
                         body['vote'] = 'neutral'
             if (relay := request.observation.hud.get('service_relay')) is not None:
                 if relay['shard_recovered']:
-                    body['vote'] = 'regroup' if 'your_relay_heat' in request.observation.hud else 'continue'
+                    heat = request.observation.hud.get('your_relay_heat')
+                    needs_vent = heat is not None and heat > p.HEAT_LIMIT - p.REROUTE_HEAT
+                    body['vote'] = 'regroup' if needs_vent else 'continue'
         return ModelReply(json.dumps(body), Usage(0, 0))
 
     async def close(self):

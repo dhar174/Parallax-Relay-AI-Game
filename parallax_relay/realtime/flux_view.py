@@ -198,14 +198,23 @@ class Circuit:
     closed: bool | None = None
 
 
-def _draw_status(draw, circuit, column):
-    x = circuit.motor
+def circuit_status_centers(motors: tuple[int, ...]) -> tuple[int, ...]:
+    if len(motors) == 2 and abs(motors[1] - motors[0]) < 96:
+        midpoint = sum(motors) // 2
+        left, right = midpoint - 48, midpoint + 48
+        return (left, right) if motors[0] < motors[1] else (right, left)
+    return motors
+
+
+def _draw_status(draw, circuit, column, x):
     connected = circuit.powered if circuit.closed is None else circuit.closed
     if circuit.closed is None:
         label = 'ON' if circuit.powered else 'OFF'
     else:
         label = 'CLOSED' if connected else 'OPEN'
     color = _MINT if connected else _RIM
+    if x != circuit.motor:
+        draw.line((x, 97, circuit.motor, 116), fill=color, width=2)
     draw.text((x, 32), f'MOTOR {column}', fill=_INK, anchor='mm', font_size=14)
     draw.rounded_rectangle((x - 44, 47, x + 44, 72), radius=8, outline=color, width=2, fill='#122431')
     draw.text((x, 60), label, anchor='mm', fill=color, font_size=16)
@@ -215,6 +224,7 @@ def _draw_status(draw, circuit, column):
     if circuit.powered:
         return
     # The dashed wire indicates the controlled span. Only energized wires have arrows.
+    x = circuit.motor
     step = 1 if circuit.far > x else -1
     for pos in range(x, circuit.far, 12 * step):
         stop = pos + step * min(6, abs(circuit.far - pos))
@@ -228,14 +238,16 @@ def render_circuits(field: Field, circuits: tuple[Circuit, ...], cells: tuple[tu
                      tuple(c.motor for c in circuits)).copy()
     _draw_bodies(image, field.feet)
     blocked = field.blocked() + [(x - 10, y - 18, x + 10, y + 15) for x, y in cells]
-    for c in circuits:
-        blocked.extend([(c.motor - 46, 20, c.motor + 46, 96),
+    motors = tuple(c.motor for c in circuits)
+    centers = circuit_status_centers(motors) if all(c.closed is not None for c in circuits) else motors
+    for c, center in zip(circuits, centers):
+        blocked.extend([(center - 46, 20, center + 46, 96),
                         (c.motor - 12, _SOURCE_Y - 12, c.motor + 12, _SOURCE_Y + 12),
                         (min(c.motor, c.far) - 7, _PATH_Y - 7, max(c.motor, c.far) + 7, _PATH_Y + 7),
                         (c.far - 7, c.height - 2, c.far + 7, _PATH_Y)])
     preferred = [(role, (x, y), (x, y - 12)) for role, x, y in field.feet]
     _draw_signatures(image, tuple(place_tags(preferred, blocked, _TAG_SIZE)))
     for i, c in enumerate(circuits):
-        _draw_status(ImageDraw.Draw(image), c, field.columns.index(c.motor))
+        _draw_status(ImageDraw.Draw(image), c, field.columns.index(c.motor), centers[i])
         _draw_power(image, c.powered, cells if i == 0 else (), c.motor, c.near, c.far, c.height)
     return field.finish(image, thermal=False)

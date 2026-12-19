@@ -90,7 +90,7 @@ to require discussion. Votes publish together. On routine windows there is no br
 A numeric routine_exit marks a routine commit and gives the exit x coordinate. In that
 case, WAIT or RUN toward it. Do not jump, interact or pass the exit."""
     if relay_walk:
-        version += '-relay-walk-v1'
+        version += '-relay-walk-v2'
         rules = rules.replace('a routine walk to the open exit', 'a routine walk to the current waypoint')
         rules = rules.replace('gives the exit x coordinate', 'gives the waypoint x coordinate')
         rules = rules.replace('or pass the exit.', 'or pass the waypoint.')
@@ -98,11 +98,12 @@ case, WAIT or RUN toward it. Do not jump, interact or pass the exit."""
 Ship the shard through the extended bank. The service_relay x is the next
 waypoint until the relay has power. A routine_exit may mark this waypoint.
 Ground all three robots within one tile of the relay. PYRA and FLUX must
-be within motor_range to operate it. While close, only PYRA reads
-your_relay_heat. Share whether cooling is needed and vote regroup when
-the team needs to coordinate service. If the heat plus reroute_heat
-exceeds heat_limit, PYRA must VENT before FLUX uses REROUTE. Otherwise
-FLUX can REROUTE directly. After service, proceed to the raised exit.
+be within motor_range to operate it. On the approach, only PYRA reads
+your_relay_heat. If heat plus reroute_heat exceeds heat_limit, announce it
+and vote regroup before arrival. At the relay, PYRA must VENT before FLUX
+uses REROUTE. If the reading is cool enough and the approach is otherwise
+routine, vote continue. FLUX can REROUTE directly once the team assembles.
+After service, proceed to the raised exit.
 """
     return version, rules
 

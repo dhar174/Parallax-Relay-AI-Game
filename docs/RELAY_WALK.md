@@ -1,16 +1,19 @@
 # Two Route relay-walk comparison
 
-The relay walk extends both raised banks by twelve tiles. After recovering
-the shard, the team meets at an exit relay eight tiles beyond the old exit.
-All three robots must be grounded within one tile of the relay to service
-it. Only PYRA reads its heat. On the hot circuit, PYRA must vent it before
+The relay walk extends each raised bank by 28 tiles. After recovering the
+shard, the team walks to a service relay 24 tiles beyond the original exit.
+All three robots must be grounded within one tile of the relay to service it.
+Only PYRA reads its heat, starting within 22 tiles of the relay on the raised
+approach once the shard has been recovered. On the hot circuit, PYRA must vent it before
 FLUX powers it. On the cool circuit, FLUX can power it directly. The final
 exit unlocks only after the relay is powered.
 
 During routine traversal, the allowed movement target is the relay or the
 unlocked exit. The scheduler forces discussion when any robot reaches
-the unpowered relay. A private warning can also lead PYRA to vote to
-regroup during an earlier broadcast. A warning first seen during a skipped
+the unpowered relay. The approach gives PYRA time to ask for regrouping
+during an earlier broadcast on the hot circuit. On the cool circuit the
+team can unanimously continue during the same stretch of stable travel,
+which skips the next broadcast. A warning first seen during a skipped
 window reaches PYRA's commitment. Discussion resumes at the next window,
 and routine commitments cannot operate the relay or pass its waypoint.
 

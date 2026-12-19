@@ -65,9 +65,10 @@ available accounting and journal checkpoint. Keep those receipts with the
 recording. The [comparison report](REALTIME_DEMO.md#prepare-the-two-route-latency-comparison)
 uses only verified, comparable completed runs for timing deltas.
 
-Relay-walk records use the separate `two-route-relay-walk-v1` room
+New relay-walk records use the separate `two-route-relay-walk-v2` room
 identity with the initial circuit selection. Replay reconstructs the
-extended banks and the relay state. Live supervisor receipts include the
+extended banks and the relay state. Replays of v1 records retain their original
+geometry. Live supervisor receipts include the
 discussion policy and route. The HTTP rehearsal records its synthetic
 source in the match and private configuration. The report checks source
 identity before comparing outcomes.

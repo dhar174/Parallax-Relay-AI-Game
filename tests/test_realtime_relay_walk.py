@@ -90,6 +90,7 @@ class RelayWalkTests(unittest.TestCase):
 
     def test_full_rehearsal_matrix_uses_mock_http_and_recovers_at_relay(self):
         profile = load_profile(RELAY_PROFILE)
+        approach_windows = {}
         with (TemporaryDirectory() as temp,
               patch('httpx.AsyncHTTPTransport.handle_async_request', side_effect=AssertionError('network forbidden')) as network,
               patch.object(driver, 'make_live_agents', side_effect=AssertionError('live factory forbidden')) as live):
@@ -116,6 +117,33 @@ class RelayWalkTests(unittest.TestCase):
                             self.assertEqual(sha256(png.read_bytes()).hexdigest(), row['image_sha256'])
                             if row['role'] != 'PYRA':
                                 self.assertNotIn('your_relay_heat', row['hud'])
+                        if policy == 'unanimous':
+                            decisions = {e['window']: e for e in events if e['kind'] == 'discussion'}
+                            checkpoints = {e['window']: e['world'] for e in events if e['kind'] == 'checkpoint'}
+                            cue_windows = {r['sample_window'] for r in observations if 'your_relay_heat' in r['hud']}
+                            expected = 'requested' if route == 'right' else 'routine'
+                            expected_votes = dict.fromkeys(ROLES, 'continue')
+                            if route == 'right':
+                                expected_votes['PYRA'] = 'regroup'
+                            direction = two_route.ROUTES[route].direction
+                            for vote in (e for e in events if e['kind'] == 'votes'):
+                                window = vote['window']
+                                if (window not in cue_windows or vote['votes'] != expected_votes
+                                        or decisions.get(window + 1, {}).get('reason') != expected):
+                                    continue
+                                before, after = checkpoints[window - 1], checkpoints[window]
+                                relay = after['two_route']['relay']
+                                if relay['opened'] or any(
+                                    direction * (relay['x'] - robot['x']) <= two_route.p.HALF_WIDTH
+                                    or not robot['grounded'] or robot['pose'] != 'idle'
+                                    or robot['y'] != two_route.p.BANK_HEIGHT
+                                    for state in (before, after) for robot in state['robots'].values()
+                                ):
+                                    continue
+                                self.assertEqual((before['energy'], before['coolant']),
+                                                 (after['energy'], after['coolant']))
+                                self.assertEqual(decisions[window + 1]['skipped'], route == 'left')
+                                approach_windows.setdefault(route, set()).add(window + 1)
                         starts = [(e['sample_tick'], e['starts'], e['plans']) for e in events if e['kind']=='window_started']
                         if baseline is None:
                             baseline = starts
@@ -126,12 +154,15 @@ class RelayWalkTests(unittest.TestCase):
             network.assert_not_called()
             live.assert_not_called()
 
+        self.assertTrue(approach_windows.get('left', set()) & approach_windows.get('right', set()),
+                        'The same eligible approach window must skip on cool and regroup on hot')
         for route, arms in report['runs'].items():
             for policy, run in arms.items():
                 self.assertTrue(run['completed'] and run['replay_verified'])
                 self.assertFalse(run['relay_service_during_skip'])
-                self.assertEqual(run['calls_started'], 72 if policy == 'every' else 63)
-                if policy != 'every':
-                    self.assertTrue(any(d['reason'] == 'requested' for d in run['discussion_decisions']))
+                skips = sum(d['skipped'] for d in run['discussion_decisions'])
+                self.assertEqual(run['calls_started'], 3 * (2 * run['window_count'] - skips))
+                if policy == 'every':
+                    self.assertEqual(skips, 0)
                 relay_events = [e['kind'] for e in run['milestones'] if e['kind'].startswith('relay_')]
                 self.assertEqual(relay_events, ['relay_vented', 'relay_powered'] if route == 'right' else ['relay_powered'])

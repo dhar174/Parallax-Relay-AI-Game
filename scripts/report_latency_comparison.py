@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from parallax_relay.protocol import ROLES
 from parallax_relay.realtime.coordination import REDUCED_PHASES
 from parallax_relay.realtime.discussion import POLICIES
-from parallax_relay.realtime.two_route import RELAY_ROOM_VERSION
+from parallax_relay.realtime.two_route import RELAY_ROOM_VERSIONS
 from parallax_relay.realtime.journal import VERSION, replay
 from parallax_relay.realtime.pacing import Policy
 from parallax_relay.realtime.settings import COMPARISON_ARMS, RELAY_PROFILE, TWO_ROUTE_PROFILE
@@ -109,7 +109,7 @@ def read_arm(folder, arm):
     if config:
         require(config['discussion' if relay_walk else 'comparison_arm'] == arm
                 and config['profile'] == profile_name
-                and (not relay_walk or config['room_version'] == RELAY_ROOM_VERSION)
+                and (not relay_walk or config['room_version'] in RELAY_ROOM_VERSIONS)
                 and config['context'] == ('compact' if compact else 'current' if relay_walk else 'full')
                 and config['window_policy'] == (Policy.SHORT if adaptive else Policy.FIXED).value,
                 'Unexpected comparison configuration')

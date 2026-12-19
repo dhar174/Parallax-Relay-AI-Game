@@ -85,7 +85,7 @@ const illustratedFeeds = {SPECTRA: 'Optical', PYRA: 'Thermal Bloom', FLUX: 'Circ
 function configure(data) {
   if (typeof data.mode === 'string') mode = data.mode;
   scene.baseline = mode === 'baseline';
-  const relayWalk = data.room_version === 'two-route-relay-walk-v1';
+  const relayWalk = ['two-route-relay-walk-v1', 'two-route-relay-walk-v2'].includes(data.room_version);
   twoRoute = mode === 'two-route' || data.room_version === 'two-route-physics-v1' || relayWalk;
   const picker = byId('sensor-select');
   for (const option of picker.options) {
