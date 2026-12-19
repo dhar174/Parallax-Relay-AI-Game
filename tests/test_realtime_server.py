@@ -258,6 +258,24 @@ class SpectatorTransportTests(unittest.TestCase):
             self.assertEqual(self.post('/api/start', {})[0], 400)
             self.assertEqual(self.post('/api/start', {'run_id': new_id})[0], 200)
 
+    def test_play_again_starts_one_new_offline_match_after_completion(self):
+        old_id = self.journal.run_id
+        self.session.mode = 'reactive'
+        replacement = SessionProbe(Journal(self.root / 'again'))
+        replacement.mode = 'reactive'
+        with patch.object(self.server, 'new_session', return_value=replacement) as factory:
+            self.assertEqual(self.post('/api/start', {'run_id': old_id})[0], 200)
+            self.assertEqual(self.post('/api/restart', {'run_id': old_id, 'start': True})[0], 409)
+            self.session.close()
+            for invalid in (1, 'true', None):
+                self.assertEqual(self.post('/api/restart', {'run_id': old_id, 'start': invalid})[0], 400)
+            self.assertEqual(self.post('/api/restart', {'run_id': old_id, 'start': True})[0], 200)
+            self.assertEqual(self.post('/api/restart', {'run_id': old_id, 'start': True})[0], 409)
+            factory.assert_called_once_with()
+            status = json.loads(self.get('/api/status')[2])
+            self.assertEqual((status['run_id'], status['status'], replacement.starts),
+                             (replacement.journal.run_id, 'running', 1))
+
     def test_feed_requests_cannot_cross_a_restart(self):
         path = '/api/feed/PYRA/1'
         old = BytesIO()

@@ -17,6 +17,16 @@ which skips the next broadcast. A warning first seen during a skipped
 window reaches PYRA's commitment. Discussion resumes at the next window,
 and routine commitments cannot operate the relay or pass its waypoint.
 
+## Play offline
+
+Run this from the repository root, open the printed loopback URL, and select
+**Start match**. The room uses offline controllers, adaptive windows, and
+full discussion. Use **Play again** when the result appears.
+
+```bash
+python -m parallax_relay.realtime --offline two-route --relay-walk --spectate
+```
+
 ## Offline rehearsal and preflight
 
 From the repository root, run a single rehearsal with the exact bounded

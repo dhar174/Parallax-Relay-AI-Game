@@ -26,9 +26,9 @@ let token = null, runID = '', cursor = 0, mode = '', status = 'idle', phase = ''
 let discussion = null, routineCount = 0;
 let dialogueTotal = 0, currentGroup = null, connected = false, startedHere = false;
 let restoringSpeech = false, restoredSpeech = null;
-let feedGeneration = 0, feedKey = '', imageURL = '', announcementTimer = 0;
+let feedGeneration = 0, feedKey = '', imageURL = '', shownFeedLabel = '', announcementTimer = 0;
 let controlPending = '', restartAvailable = false;
-let recordingFailed = false, twoRoute = false;
+let recordingFailed = false, twoRoute = false, initialFramingSet = false;
 let windowLimit = 0, skippedTicks = 0;
 
 function make(tag, parent, text = '') {
@@ -87,6 +87,13 @@ function configure(data) {
   scene.baseline = mode === 'baseline';
   const relayWalk = ['two-route-relay-walk-v1', 'two-route-relay-walk-v2'].includes(data.room_version);
   twoRoute = mode === 'two-route' || data.room_version === 'two-route-physics-v1' || relayWalk;
+  if (!initialFramingSet && data.room_version) {
+    initialFramingSet = true;
+    if (relayWalk && matchMedia('(max-width: 600px)').matches) {
+      byId('stage-camera').value = 'SPECTRA';
+      scene.setFraming(scene.presentation, 'SPECTRA');
+    }
+  }
   const picker = byId('sensor-select');
   for (const option of picker.options) {
     const role = option.value;
@@ -120,15 +127,20 @@ function configure(data) {
   startControl();
 }
 
+function canPlayAgain() {
+  return status === 'ended' && restartAvailable && mode !== 'manual';
+}
+
 function startControl() {
   const start = byId('start');
   const canStart = status === 'idle' && mode !== 'live';
   const canRestart = status !== 'idle' && restartAvailable;
   start.disabled = !connected || Boolean(controlPending) || !(canStart || canRestart);
-  const label = controlPending || (canRestart ? 'Restart Match' : canStart ? 'Start match' :
+  const label = controlPending || (canRestart ? (canPlayAgain() ? 'Play again' : 'Restart Match') :
+    canStart ? 'Start match' :
     status === 'ended' ? 'Match ended' : status === 'running' ? 'Match running' : 'Waiting for launcher');
   if (start.firstChild.nodeValue !== label + ' ') start.firstChild.nodeValue = label + ' ';
-  start.querySelector('span').hidden = !canStart || Boolean(controlPending);
+  start.querySelector('span').hidden = !(canStart || canPlayAgain()) || Boolean(controlPending);
 }
 
 function connection(state) {
@@ -162,9 +174,8 @@ async function post(path, value) {
 
 function clearFeed() {
   feedGeneration++;
-  feedKey = '';
+  feedKey = ''; shownFeedLabel = '';
   const img = byId('sensor-image');
-  img.onload = img.onerror = null;
   img.removeAttribute('src'); img.alt = ''; img.hidden = true;
   byId('sensor-details').hidden = true;
   if (imageURL) { URL.revokeObjectURL(imageURL); imageURL = ''; }
@@ -201,36 +212,49 @@ async function showFeed() {
   const key = viewKey + (sample?.window ?? '');
   if (key === feedKey) return;
   const scroll = byId('sensor-scroll');
-  const previousPan = feedKey.startsWith(viewKey) ? scroll.scrollLeft : 0;
-  clearFeed(); feedKey = key;
-  const generation = feedGeneration;
+  if (!feedKey.startsWith(viewKey)) clearFeed();
+  feedKey = key;
+  const generation = ++feedGeneration;
   if (!sample) { setText('sensor-caption', 'Waiting for a sampled ' + role + ' observation.'); return; }
   const feedName = illustration || roleNames[role] + ' feed';
   const label = role + ' · ' + feedName + ' · Player input · Window ' + sample.window + ' · Sampled at tick ' + sample.tick;
-  setText('sensor-caption', 'Loading ' + label);
+  setText('sensor-caption', shownFeedLabel ? shownFeedLabel + ' · Updating…' : 'Loading ' + label);
+  let candidateURL = '';
   try {
     const response = await request('/api/feed/' + role + '/' + sample.window,
       {headers: {'X-Relay-Run-ID': runID}});
     const description = response.headers.get('X-Relay-Sensor-Description');
     const blob = await response.blob();
     if (generation !== feedGeneration) return;
-    const url = URL.createObjectURL(blob), img = byId('sensor-image');
-    imageURL = url;
-    img.onload = () => {
-      if (generation !== feedGeneration) return;
-      img.hidden = false;
-      setText('sensor-caption', label);
-      if (zoom.getAttribute('aria-pressed') === 'true' && illustration) scroll.scrollLeft = previousPan;
-      if (illustration && description) {
-        setText('sensor-details', description);
-        byId('sensor-details').hidden = false;
-      }
-    };
-    img.onerror = () => { if (generation === feedGeneration) setText('sensor-caption', label + ' · Image unavailable.'); };
+    candidateURL = URL.createObjectURL(blob);
+    const candidate = new Image();
+    candidate.src = candidateURL;
+    await candidate.decode();
+    if (generation !== feedGeneration) return;
+
+    const img = byId('sensor-image');
+    const previousPan = scroll.scrollLeft;
+    const previousURL = imageURL;
     img.alt = role + ' ' + feedName + ' player input for window ' + sample.window + (description ? '. ' + description : '');
-    img.src = url;
+    img.src = candidateURL;
+    img.hidden = false;
+    imageURL = candidateURL;
+    candidateURL = '';
+    if (previousURL) URL.revokeObjectURL(previousURL);
+    shownFeedLabel = label;
+    setText('sensor-caption', label);
+    if (zoom.getAttribute('aria-pressed') === 'true' && illustration) scroll.scrollLeft = previousPan;
+    const details = byId('sensor-details');
+    details.hidden = !illustration || !description;
+    if (!details.hidden) setText('sensor-details', description);
   } catch {
-    if (generation === feedGeneration) setText('sensor-caption', label + ' · Image unavailable.');
+    if (generation === feedGeneration) {
+      setText('sensor-caption', shownFeedLabel
+        ? shownFeedLabel + ' · New image unavailable.'
+        : label + ' · Image unavailable.');
+    }
+  } finally {
+    if (candidateURL) URL.revokeObjectURL(candidateURL);
   }
 }
 
@@ -374,12 +398,12 @@ function eventRow(event, historical) {
     case 'discussion': {
       if (event.skipped) routineCount++;
       const label = event.skipped ? 'Routine movement' :
-        ['after_routine', 'requested', 'incomplete_round', 'public_change'].includes(event.reason)
+        event.policy !== 'every' && ['after_routine', 'requested', 'incomplete_round', 'public_change'].includes(event.reason)
           ? 'Regrouping' : 'Team discussion';
       discussion = {skipped: event.skipped, label};
       byId('discussion-summary').hidden = false;
-      setText('discussion-summary', label + ' · ' + words(event.policy) + ' · ' +
-        routineCount + (routineCount === 1 ? ' discussion skipped' : ' discussions skipped'));
+      setText('discussion-summary', event.policy === 'every' ? 'Full discussion' : label + ' · ' +
+        words(event.policy) + ' · ' + routineCount + (routineCount === 1 ? ' discussion skipped' : ' discussions skipped'));
       break;
     }
     case 'phase_open':
@@ -431,7 +455,9 @@ function eventRow(event, historical) {
       setText('team-caption', 'Match ended');
       manual.close(event.window, 'The match has ended.');
       if (event.world) updateWorld(event.world);
-      setText('result', (event.completed ? 'Checkpoint complete' : 'Run stopped') + ' · ' + (words(event.stop_reason) || 'Reason unavailable') + ' · Tick ' + event.tick);
+      const outcome = event.completed ? 'Checkpoint complete' :
+        'Run stopped · ' + (words(event.stop_reason) || 'Reason unavailable');
+      setText('result', outcome + ' · Tick ' + event.tick);
       byId('result').dataset.error = 'false'; byId('result').hidden = false; scene.setConnected(false);
       break;
   }
@@ -520,11 +546,14 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) scen
 byId('start').addEventListener('click', async () => {
   if (byId('start').disabled) return;
   const restarting = status !== 'idle';
+  const playAgain = canPlayAgain();
   controlPending = restarting ? 'Restarting…' : 'Starting…';
   startControl();
   byId('start-feedback').hidden = true;
   try {
-    await post(restarting ? '/api/restart' : '/api/start', restartAvailable ? {run_id: runID} : {});
+    const body = restartAvailable ? {run_id: runID} : {};
+    if (playAgain) body.start = true;
+    await post(restarting ? '/api/restart' : '/api/start', body);
     if (restarting) {
       // Reload the room on the same URL so old drafts and in-flight reads are discarded.
       window.location.reload();

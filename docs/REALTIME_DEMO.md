@@ -54,10 +54,10 @@ the whole room.
 Open **Released plans** to check the programs and their shared
 start tick.
 
-Select **Restart Match** during or after an offline match to return the room
-to tick zero. The server stays on the same URL. The room and manual drafts
-reset, and the next match gets its own recording directory alongside the
-previous one. Select **Start match** when ready. Press Ctrl+C in the launcher
+Select **Play again** after an automatic offline match to start a fresh
+match on the same URL. During a match or in manual mode, **Restart Match**
+returns the room to tick zero and clears manual drafts. Select **Start match**
+when ready. Each new match gets its own recording directory. Press Ctrl+C in the launcher
 to close the viewer. The offline modes use no provider credentials or calls.
 
 The verified walkthrough includes Chromium captures of readiness, the jump,

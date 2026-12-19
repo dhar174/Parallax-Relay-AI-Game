@@ -104,6 +104,14 @@ covers timing overrides, manual commands, missed jumps, and recording verificati
 In the [two-route room](docs/REALTIME_DEMO.md#try-the-two-route-development-room),
 only FLUX can see which circuit is closed. Watch the local controllers coordinate
 with `python -m parallax_relay.realtime --offline two-route --spectate`.
+To play the longer relay-walk room with offline players and full discussion,
+run the command below and open the printed loopback URL. Select **Start match**
+and use **Play again** after the outcome to start a fresh match.
+
+```bash
+python -m parallax_relay.realtime --offline two-route --relay-walk --spectate
+```
+
 The [provider profile](docs/REALTIME_DEMO.md#check-the-two-route-provider-profile)
 uses independent players and requires an explicit circuit selection.
 
