@@ -40,11 +40,14 @@ class SpectatorServer(ThreadingHTTPServer):
     request_queue_size = 32
 
     def __init__(self, session: SpectatorSession, host: str = '127.0.0.1', port: int = 0,
-                 *, new_session: Callable[[], SpectatorSession] | None = None):
+                 *, new_session: Callable[[], SpectatorSession] | None = None,
+                 room_sessions: dict[str, Callable[[], SpectatorSession]] | None = None):
         if host not in ('127.0.0.1', 'localhost'):
             raise ValueError('The spectator requires the IPv4 loopback address.')
         self.session = session
-        self.new_session = new_session
+        self._room_sessions = room_sessions or {}
+        self._room = next(iter(self._room_sessions), None)
+        self.new_session = self._room_sessions[self._room] if self._room else new_session
         self.token = secrets.token_urlsafe(32)
         self._controls = Lock()
         self._closed = False
@@ -54,11 +57,14 @@ class SpectatorServer(ThreadingHTTPServer):
         self.url = f'http://{self.authority}/'
 
     def public_status(self) -> dict:
-        status = self.session.status()
-        public = {key: status[key] for key in PUBLIC_STATUS_FIELDS if key in status}
-        if self.new_session is not None and status['mode'] in OFFLINE_MODES:
-            public['restart_available'] = True
-        return {**public, 'token': self.token}
+        with self._controls:
+            status = self.session.status()
+            public = {key: status[key] for key in PUBLIC_STATUS_FIELDS if key in status}
+            if self.new_session is not None and status['mode'] in OFFLINE_MODES:
+                public['restart_available'] = True
+            if self._room is not None:
+                public['room_id'] = self._room
+            return {**public, 'token': self.token}
 
     def control(self, route: str, data: dict) -> tuple[int, dict]:
         with self._controls:
@@ -67,12 +73,27 @@ class SpectatorServer(ThreadingHTTPServer):
             session = self.session
             status = session.status()
             mode = status['mode']
-            if route in ('/api/start', '/api/restart'):
+            if route in ('/api/start', '/api/restart', '/api/room'):
                 if 'run_id' not in data:
-                    if route == '/api/restart' or self.new_session is not None:
+                    if route != '/api/start' or self.new_session is not None:
                         return 400, {'error': 'Expected the current match ID.'}
                 elif data['run_id'] != status['run_id']:
                     return 409, {'error': 'The match has changed. Try again on the current match.'}
+            if route == '/api/room':
+                if not self._room_sessions or mode not in OFFLINE_MODES:
+                    return 403, {'error': 'The room picker is available from the offline launcher.'}
+                room = data['room_id']
+                factory = self._room_sessions.get(room)
+                if factory is None:
+                    return 400, {'error': 'Choose a room from the list.'}
+                if status['status'] == 'running':
+                    return 409, {'error': 'Finish or restart the current match before switching rooms.'}
+                if room == self._room:
+                    return 200, {'run_id': status['run_id']}
+                replacement = factory()
+                session.close()
+                self.session, self._room, self.new_session = replacement, room, factory
+                return 200, {'run_id': replacement.status()['run_id']}
             if route == '/api/start':
                 if mode not in OFFLINE_MODES:
                     return 403, {'error': 'The browser can start only an offline session.'}
@@ -271,7 +292,7 @@ class SpectatorHandler(BaseHTTPRequestHandler):
         if not self._allowed(token=True):
             self._error(403, 'Session rejected.')
             return
-        if self.path not in ('/api/start', '/api/restart', '/api/plan'):
+        if self.path not in ('/api/start', '/api/restart', '/api/plan', '/api/room'):
             self._error(404, 'Not found.')
             return
         try:
@@ -287,6 +308,12 @@ class SpectatorHandler(BaseHTTPRequestHandler):
             if not (valid_id or self.path == '/api/start' and not body):
                 self._error(400, 'Expected the current match ID.')
                 return
+        if self.path == '/api/room' and (
+                body.keys() != {'run_id', 'room_id'}
+                or not isinstance(body['run_id'], str) or not body['run_id']
+                or not isinstance(body['room_id'], str) or not body['room_id']):
+            self._error(400, 'Expected the current match ID and a room.')
+            return
         if self.path == '/api/plan' and (
                 body.keys() != {'window', 'role', 'request_id', 'actions'}
                 or type(body['window']) is not int or body['window'] < 0
@@ -303,9 +330,10 @@ class SpectatorHandler(BaseHTTPRequestHandler):
 
 def serve(session: SpectatorSession, host: str = '127.0.0.1', port: int = 0,
           ready: Callable[[str], None] | None = None, *,
-          new_session: Callable[[], SpectatorSession] | None = None) -> None:
+          new_session: Callable[[], SpectatorSession] | None = None,
+          room_sessions: dict[str, Callable[[], SpectatorSession]] | None = None) -> None:
     """Publish the bound URL before accepting controls; keep serving after the run ends."""
-    with SpectatorServer(session, host, port, new_session=new_session) as server:
+    with SpectatorServer(session, host, port, new_session=new_session, room_sessions=room_sessions) as server:
         print(f'Open {server.url} in your browser.', flush=True)
         try:
             if ready is not None:

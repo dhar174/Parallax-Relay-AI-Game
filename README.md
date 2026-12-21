@@ -89,13 +89,16 @@ it. GitHub's file view displays source rather than running the viewer.
 
 ## Watch the local physics demo
 
-With the environment active, launch the reactive controller and open the printed
-loopback URL in your browser. Select **Start match** to watch the robots discuss,
-power the bridge, jump onto the far bank, and attempt extraction.
+With the environment active, open the offline game from the checkout root.
 
 ```bash
-python -m parallax_relay.realtime --offline reactive --spectate
+python -m parallax_relay.realtime --play
 ```
+
+The launcher opens a browser tab and prints its local URL. Use the **Room**
+picker for **Raised Span** or **Relay Walk**, then select **Start match**.
+Both rooms use offline players and full discussion. Select **Play again**
+after a match, or choose another room in the same tab. Use `--no-browser` to print the URL without opening a tab.
 
 The reactive demo uses one discussion round, a ten-second phase timeout, and
 frozen physics during discussion and commitment. The [real-time walkthrough](docs/REALTIME_DEMO.md)

@@ -15,7 +15,8 @@ before(async () => { await mkdir(output, {recursive: true}); browser = await chr
 after(async () => { if (browser) await browser.close(); });
 
 async function server(t, mode, ...options) {
-  const child = spawn(python, ['-m', 'parallax_relay.realtime', '--offline', mode, '--spectate', ...options],
+  const launch = mode === '--play' ? [mode, '--no-browser'] : ['--offline', mode, '--spectate'];
+  const child = spawn(python, ['-m', 'parallax_relay.realtime', ...launch, ...options],
     {cwd: root, stdio: ['ignore', 'pipe', 'pipe']});
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
@@ -188,6 +189,58 @@ test('adaptive windows update the illustrated spectator and all three feeds', {t
     return text.startsWith('Run ') && text !== previous && Number(document.querySelector('#tick').textContent) > 0;
   }, prior);
   assert.equal(await page.locator('#result').isVisible(), false);
+});
+
+test('offline launcher switches rooms and plays again in the same tab', {timeout: 90000}, async t => {
+  const origin = await server(t, '--play');
+  const page = await pageFor(t, origin, {width: 1280, height: 800});
+  const room = page.getByRole('combobox', {name: 'Room', exact: true});
+  const heading = page.locator('#scene-heading');
+  const phase = page.locator('#phase');
+  const result = page.locator('#result:visible').filter({hasText: 'Checkpoint complete'});
+  const id = page.locator('#run-id');
+  const match = async () => {
+    await page.getByRole('button', {name: 'Start match'}).click();
+    await page.getByRole('button', {name: 'Restart Match'}).waitFor();
+    assert.equal(await room.isDisabled(), true);
+    await result.waitFor({timeout: 35000});
+    const discussions = (await events(page)).filter(row => row.kind === 'discussion');
+    assert.ok(discussions.length > 0 && discussions.every(row => row.policy === 'every' && !row.skipped));
+  };
+
+  await heading.filter({hasText: /^Raised Span$/}).waitFor();
+  assert.equal(await room.inputValue(), 'raised-span');
+  const first = await id.textContent();
+  await screenshot(page, 'offline-picker-raised-span');
+  await match();
+
+  await page.setViewportSize({width: 390, height: 760});
+  await room.selectOption('relay-walk');
+  await heading.filter({hasText: 'relay walk'}).waitFor();
+  await phase.filter({hasText: 'Ready to start'}).waitFor();
+  assert.equal(await room.inputValue(), 'relay-walk');
+  assert.equal(await page.locator('#stage-camera').inputValue(), 'SPECTRA');
+  assert.notEqual(await id.textContent(), first);
+  assert.equal(page.url(), origin);
+  await match();
+  const relay = await id.textContent();
+
+  await page.getByRole('button', {name: 'Play again'}).click();
+  await page.waitForFunction(previous => {
+    const run = document.querySelector('#run-id').textContent;
+    return run.startsWith('Run ') && run !== previous && Number(document.querySelector('#tick').textContent) > 0;
+  }, relay);
+  assert.equal(await room.inputValue(), 'relay-walk');
+  assert.equal(await page.locator('#result').isVisible(), false);
+  assert.equal(page.url(), origin);
+  await screenshot(page, 'offline-picker-relay-restart');
+  await result.waitFor({timeout: 35000});
+
+  await room.selectOption('raised-span');
+  await heading.filter({hasText: /^Raised Span$/}).waitFor();
+  await page.getByRole('button', {name: 'Start match'}).waitFor();
+  assert.equal(await room.inputValue(), 'raised-span');
+  assert.equal(page.url(), origin);
 });
 
 test('relay walk makes room for the service point and reaches extraction', {timeout: 65000}, async t => {

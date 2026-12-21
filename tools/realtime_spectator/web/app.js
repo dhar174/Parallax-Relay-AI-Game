@@ -27,7 +27,7 @@ let discussion = null, routineCount = 0;
 let dialogueTotal = 0, currentGroup = null, connected = false, startedHere = false;
 let restoringSpeech = false, restoredSpeech = null;
 let feedGeneration = 0, feedKey = '', imageURL = '', shownFeedLabel = '', announcementTimer = 0;
-let controlPending = '', restartAvailable = false;
+let controlPending = '', restartAvailable = false, roomID = '';
 let recordingFailed = false, twoRoute = false, initialFramingSet = false;
 let windowLimit = 0, skippedTicks = 0;
 
@@ -141,6 +141,8 @@ function startControl() {
     status === 'ended' ? 'Match ended' : status === 'running' ? 'Match running' : 'Waiting for launcher');
   if (start.firstChild.nodeValue !== label + ' ') start.firstChild.nodeValue = label + ' ';
   start.querySelector('span').hidden = !(canStart || canPlayAgain()) || Boolean(controlPending);
+  byId('room-picker').hidden = !roomID;
+  byId('room-select').disabled = !roomID || !connected || Boolean(controlPending) || status === 'running';
 }
 
 function connection(state) {
@@ -569,6 +571,23 @@ byId('start').addEventListener('click', async () => {
   controlPending = ''; startControl();
 });
 
+byId('room-select').addEventListener('change', async event => {
+  const picker = event.currentTarget;
+  if (picker.disabled || picker.value === roomID) return;
+  controlPending = 'Switching room…';
+  startControl();
+  byId('start-feedback').hidden = true;
+  try {
+    await post('/api/room', {run_id: runID, room_id: picker.value});
+    window.location.reload();
+  } catch (error) {
+    picker.value = roomID;
+    setText('start-feedback', error.message);
+    byId('start-feedback').hidden = false;
+    controlPending = ''; startControl();
+  }
+});
+
 let backoff = 90, reconnecting = false, boot = true, rebuilding = false;
 async function poll() {
   try {
@@ -577,6 +596,8 @@ async function poll() {
       if (typeof info.token !== 'string' || !info.token) throw new Error('Session unavailable.');
       token = info.token;
       restartAvailable = info.restart_available === true;
+      roomID = info.room_id || '';
+      if (roomID) byId('room-select').value = roomID;
       if (runID && info.run_id !== runID) { resetPage(); startedHere = false; }
       status = info.status || 'idle'; runID = info.run_id || '';
       configure(info);
