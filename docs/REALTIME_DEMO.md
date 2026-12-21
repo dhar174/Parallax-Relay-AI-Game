@@ -11,10 +11,16 @@ Use the virtual environment from the repository setup and run from the checkout
 root. [Dependency setup](../CONTRIBUTING.md#environment)
 
 ```bash
-python -m parallax_relay.realtime --offline reactive --spectate
+python -m parallax_relay.realtime --play
 ```
 
-Open the printed `http://127.0.0.1:<port>/` URL and select **Start match**.
+The launcher opens the room picker on Raised Span. Select **Relay Walk** for
+the longer room while the game is ready or after a match ends. Each switch
+creates a new match on the same browser URL. Both rooms use full discussion.
+To open a fixed Raised Span session without the room picker, run
+`python -m parallax_relay.realtime --offline reactive --spectate`.
+
+If the browser does not open, open the printed `http://127.0.0.1:<port>/` URL and select **Start match**.
 The scene is labeled **Raised Span**. The reactive offline controller chooses
 commands from each robot's sampled observations and public dialogue. By default,
 each window has one discussion round (broadcast, then commit), a ten-second

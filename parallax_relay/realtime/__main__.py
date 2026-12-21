@@ -1,4 +1,4 @@
-"""Run, watch or verify one development match from the checkout root."""
+"""Play offline, supervise a match, or verify a recording from the checkout root."""
 from __future__ import annotations
 
 import argparse
@@ -134,6 +134,44 @@ def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *,
     return 2 if reason == 'local_error' else 3
 
 
+def _offline_settings(mode, *, trial=None, discussion=None, overrides=None):
+    defaults = Settings.offline('reactive' if trial else mode).model_dump()
+    if trial:
+        defaults['max_windows'] = RELAY_WINDOWS if trial.relay_walk else (10 if trial.extended_walk else 5)
+    if discussion:
+        defaults['phase_timeout_seconds'] = 20.0
+    defaults.update(overrides or {})
+    # Offline trials may use additional windows but remain limited at every phase.
+    defaults['max_calls'] = defaults['max_windows'] * (defaults['communication_rounds'] + 1) * len(ROLES)
+    return Settings.model_validate(defaults)
+
+
+def _play_offline(out: Path, *, open_browser: bool) -> int:
+    from .session import Session
+
+    def create(room, destination):
+        trial = two_route.Trial(relay_walk=True) if room == 'relay-walk' else None
+        mode = 'two-route' if trial else 'reactive'
+        settings = _offline_settings(mode, trial=trial, discussion='every')
+        session = Session(destination, mode, settings, adaptive=True, discussion='every', trial=trial)
+        print(f'Recording: {destination.resolve()}', flush=True)
+        return session
+
+    def next_session(room):
+        destination = out.with_name(f'{out.name}-{room}-{uuid4().hex[:8]}')
+        return create(room, destination)
+
+    def open_viewer(url):
+        import webbrowser
+
+        Thread(target=webbrowser.open, args=(url,), name='parallax-browser', daemon=True).start()
+
+    serve(create('raised-span', out), ready=open_viewer if open_browser else None,
+          room_sessions={'raised-span': lambda: next_session('raised-span'),
+                         'relay-walk': lambda: next_session('relay-walk')})
+    return 0
+
+
 def _live_child():
     # The public CLI always supervises this invocation. Only validated fixed
     # profile settings are used; credentials stay in the provider environment.
@@ -169,6 +207,7 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--play', action='store_true', help='Open the offline game and room picker.')
     mode.add_argument('--offline', choices=('reactive', 'manual', 'baseline', 'test', 'two-route'))
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--live', action='store_true')
@@ -179,6 +218,7 @@ def main(argv=None):
     parser.add_argument('--comparison-arm', choices=COMPARISON_ARMS,
                         help='Select a bounded Two Route live latency comparison arm.')
     parser.add_argument('--spectate', action='store_true', help='Wait for Start in the interactive loopback viewer.')
+    parser.add_argument('--no-browser', action='store_true', help='Print the --play URL without opening a browser.')
     parser.add_argument('--out', type=Path, help='Fresh recording directory.')
     parser.add_argument('--clock', dest='clock_mode', choices=('freeze', 'continue'))
     parser.add_argument('--window-ticks', type=int)
@@ -212,6 +252,8 @@ def main(argv=None):
     parser.add_argument('--stop-flux-at-fork', action='store_true', default=None,
                         help='Keep FLUX at its starting spot between the motors in the offline two-route room.')
     args = parser.parse_args(argv)
+    if args.no_browser and not args.play:
+        parser.error('--no-browser requires --play')
     if args.offline == 'two-route' and args.relay_walk:
         args.adaptive = True
         args.discussion = args.discussion or 'every'
@@ -262,6 +304,8 @@ def main(argv=None):
             return 0
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
         out = args.out or Path('runs') / f'realtime_{stamp}_{uuid4().hex[:8]}'
+        if args.play:
+            return _play_offline(out, open_browser=not args.no_browser)
         if args.rehearse_relay:
             profile = load_profile(args.profile)
             return _run(out, 'relay-test', profile.settings, profile, args.spectate,
@@ -304,19 +348,9 @@ def main(argv=None):
                 if (args.comparison_arm or relay_profile) and saved is None and outcome.exit_code == 0:
                     return 2
             return outcome.exit_code
-        trial = None
-        if args.offline == 'two-route':
-            trial = Trial(**trial_options)
-            defaults = Settings.offline('reactive').model_dump()
-            defaults['max_windows'] = RELAY_WINDOWS if trial.relay_walk else (10 if trial.extended_walk else 5)
-        else:
-            defaults = Settings.offline(args.offline).model_dump()
-        if args.discussion:
-            defaults['phase_timeout_seconds'] = 20.0
-        defaults.update(overrides)
-        # Offline trials may use additional windows but remain limited at every phase.
-        defaults['max_calls'] = defaults['max_windows'] * (defaults['communication_rounds'] + 1) * len(ROLES)
-        return _run(out, args.offline, Settings.model_validate(defaults), None, args.spectate, args.latency,
+        trial = Trial(**trial_options) if args.offline == 'two-route' else None
+        settings = _offline_settings(args.offline, trial=trial, discussion=args.discussion, overrides=overrides)
+        return _run(out, args.offline, settings, None, args.spectate, args.latency,
                     trial=trial, adaptive=args.adaptive, discussion=args.discussion, compact=args.compact)
     except KeyboardInterrupt:
         return 130

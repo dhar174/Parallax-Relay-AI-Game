@@ -258,6 +258,29 @@ class SpectatorTransportTests(unittest.TestCase):
             self.assertEqual(self.post('/api/start', {})[0], 400)
             self.assertEqual(self.post('/api/start', {'run_id': new_id})[0], 200)
 
+    def test_room_switch_rejects_running_and_stale_controls(self):
+        old_id = self.journal.run_id
+        self.session.mode = 'reactive'
+        replacement = SessionProbe(Journal(self.root / 'relay'))
+        replacement.mode = 'two-route'
+        relay = {'run_id': old_id, 'room_id': 'relay-walk'}
+        with patch.object(self.server, '_room', 'raised-span'), patch.dict(self.server._room_sessions, {
+            'raised-span': lambda: self.fail('The active room should be reused'),
+            'relay-walk': lambda: replacement,
+        }):
+            self.assertEqual(self.post('/api/room', {'run_id': old_id})[0], 400)
+            self.assertEqual(self.post('/api/room', dict(relay, room_id='live'))[0], 400)
+            self.session.state = 'running'
+            self.assertEqual(self.post('/api/room', relay)[0], 409)
+            self.session.state = 'ended'
+            self.assertEqual(self.post('/api/room', relay)[0], 200)
+            self.assertEqual(self.post('/api/room', relay)[0], 409)
+            status = json.loads(self.get('/api/status')[2])
+            self.assertEqual((status['room_id'], status['run_id'], status['status']),
+                             ('relay-walk', replacement.journal.run_id, 'idle'))
+            self.assertEqual(self.post('/api/start', {'run_id': old_id})[0], 409)
+            self.assertEqual(self.session.closes, 1)
+
     def test_play_again_starts_one_new_offline_match_after_completion(self):
         old_id = self.journal.run_id
         self.session.mode = 'reactive'

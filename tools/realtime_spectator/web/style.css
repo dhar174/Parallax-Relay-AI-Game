@@ -46,6 +46,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
 .primary { color: #201d16; background: var(--gold); border-color: #403826; min-height: 42px; white-space: nowrap; }
 .primary:not(:disabled):hover { background: #ffc469; }
 .primary span { padding-left: 9px; font-size: .8em; }
+.room-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; font-weight: 650; }
+.room-picker select { min-height: 38px; padding: 5px 24px 5px 8px; }
 .scene-panel { overflow: clip; border: 1px solid #777365; border-radius: 9px; background: #fffcf5; }
 .scene-tools { justify-content: space-between; gap: 8px; padding: 7px 13px; min-height: 45px; border-bottom: 1px solid #b7ae9e; }
 .feed-picker { min-width: 0; }
