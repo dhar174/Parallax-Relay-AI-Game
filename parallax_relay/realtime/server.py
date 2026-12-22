@@ -15,7 +15,7 @@ from ..protocol import MAX_REPLY_CHARS, ROLES, _unique_object
 
 
 ASSET_ROOT = Path(__file__).resolve().parents[2] / 'tools' / 'realtime_spectator'
-WEB_FILES = {'index.html', 'app.js', 'manual.js', 'presentation.js', 'scene.js', 'style.css'}
+WEB_FILES = {'index.html', 'app.js', 'manual.js', 'presentation.js', 'replay.js', 'scene.js', 'style.css'}
 ART_FILES = RUNTIME_ART_FILES | {'animations/manifest.json', *(f'{role.lower()}-idle.png' for role in ROLES)}
 MEDIA_TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript',
                '.css': 'text/css', '.png': 'image/png', '.json': 'application/json'}

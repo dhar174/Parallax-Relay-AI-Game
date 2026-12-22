@@ -28,17 +28,41 @@ timeout per phase, and frozen physics while the robots discuss and commit. This
 fixture exercises the scheduler and puzzle. Real-time model cooperation requires
 separate evaluation.
 
+The **Match status** strip above the stage shows the next team goal and names the
+robot whose speech bubble is on screen. It shows whose replies are pending,
+which robots planned to hold, and any blocked action reported by the room.
+
 The **Relay team** cards show readiness during each discussion phase. The stage
 shows positions and displays one public message at a time in release order
 (SPECTRA, PYRA, then FLUX when all three speak). Long messages wrap and scroll
 a line at a time. Short messages stay up long enough to read. Incoming messages
 wait behind the current speaker, and the full batch appears in **Public dialogue**
 as soon as it is released. The match keeps running while the bubbles play.
+During an open phase, pending robots have thinking labels or marks, and a strip
+below the stage lists the pending roles. A mark is omitted where it cannot fit
+without covering another robot or label. The indication clears when that role
+is ready, falls back, or the phase closes. The robots may
+turn toward a visible nearby console or the teammate whose released message is
+on screen; the movement, sensor lights, and room glows are decorative and do not
+represent a model's chosen action or change the simulation. They continue on a
+presentation clock while the default discussion clock freezes physics.
 Below the stage, use **Text size** or **Pause scrolling** to adjust the display.
 Pausing also holds the queue. If your device prefers reduced motion, the queue
 starts paused. **Read speech** opens the latest released message with **Previous**
-and **Next** for earlier or newly released messages. Opening the dashboard during
-or after a match starts the bubbles with the latest available conversation.
+and **Next** for earlier or newly released messages. A newly opened viewer starts
+the bubbles with the latest available conversation.
+Reduced motion also stops decorative movement, while readiness marks and text
+remain visible. Reconnecting or rebuilding an already-viewed journal does not
+repeat a message that was already queued for that viewer. A refresh in the same
+tab also remembers queued messages when browser session storage is available.
+Visual messages are receipted when queued; accessibility conversations are
+receipted when placed in the live region. On first attachment, the latest
+conversation is announced and earlier history remains in the transcript. On a
+later reconnect, newly released conversations are announced in order, including
+any that were queued but had not yet reached the live region. When session
+storage is unavailable, receipts last only for the current page. These statements
+describe DOM delivery, not listening
+tests with a particular screen reader.
 
 **Public dialogue** and **Room events** show the discussion and physical
 consequences. Use **Choose view → Player inputs** for each role's 850 × 295 PNG
@@ -65,6 +89,62 @@ match on the same URL. During a match or in manual mode, **Restart Match**
 returns the room to tick zero and clears manual drafts. Select **Start match**
 when ready. Each new match gets its own recording directory. Press Ctrl+C in the launcher
 to close the viewer. The offline modes use no provider credentials or calls.
+
+### Watch a recorded match
+
+Open **Watch a public recording** in the spectator, choose a real-time run's
+`events.jsonl`, and select **Play recording**. The file is read locally in the
+browser. The same room, phase indicators, speech queue, and presentation clock
+are used for a recording and a running match. Pause holds the active message,
+its scrolling and remaining reading time, subsequent queued messages and live-region announcements, and
+speech-related reactions. Decorative ambient and idle movement may continue.
+Resuming playback preserves the separate scrolling and reduced-motion settings.
+Use **Recording position** to seek by event. Seeking restores the public state and transcript at that point
+without displaying or announcing speech from earlier events; after resuming, only later lines are delivered.
+When a recording ends inside a conversation, newly encountered released lines
+are announced at the end; already released announcements can finish afterward.
+If another file is selected while an earlier file is still loading, the latest
+selection takes precedence. Return to the current session with
+**Return to live view**; the current match can continue while a recording is open.
+
+Playback uses recorded public `wall_seconds` for events that have them. Missing
+event times use recorded phase durations and nominal 60 Hz physics tick progress,
+bounded by the next wall-time anchor where possible. Turn-based baseline ticks
+are not treated as 60 Hz physics ticks. Dialogue with no wall time waits
+for its recorded phase barrier. Event order is maintained for slightly out-of-order
+timestamps; inconsistent or wholly unavailable timing produces a notice, and
+unrecorded waits cannot be recovered. A wall timestamp up to 50 ms behind the
+previous event is treated as a slight concurrent regression. When both phase
+wall anchors are present, their interval and a recorded phase duration differing
+by more than 250 ms or 5% of the duration (whichever is larger) produce an
+inconsistency notice; direct wall times retain precedence.
+
+The importer accepts the public event kinds
+written by the current real-time and baseline journal writers, including older
+public records with optional timing or released-plan fields absent. It validates
+the public payloads before replacing the current view, rejects private journal
+kinds and malformed records with a line number, and keeps imported content inert.
+Supported released actions must have the parameters and ranges of the realtime
+or baseline writer; unsupported kinds and incomplete or invalid movement are
+rejected. Unused nullable parameters and older omitted unused fields are accepted.
+Public recordings are limited to 64 MiB, route coordinates and spans to 200
+tiles, and the entire reconstructed playback schedule to seven days. Invalid
+geometry is reported as an invalid event; an excessive schedule is rejected
+with a duration diagnostic before the current view is replaced.
+Only the public event file is imported,
+so player input images are unavailable in this view. Public event recordings are
+still spectator material and can include released plans, dialogue, and world
+state; review them before sharing. `private.jsonl` is not a replay input.
+
+The [Phase 2D baseline](verification/2026-12-21-phase-2d-baseline.md) and
+[verification](verification/2026-12-21-phase-2d-spectator.md) document a
+repeatable, simulated ten-second wait and browser responsiveness measurements.
+To watch a ten-second offline inference wait in a full match, use the existing
+delayed-callout fixture:
+
+```bash
+python -m parallax_relay.realtime --offline two-route --spectate --viable-route right --first-callout-delay 10 --phase-timeout 20
+```
 
 The verified walkthrough includes Chromium captures of readiness, the jump,
 extraction, and a failed manual crossing. [Screenshots and recording evidence](verification/2026-11-20-realtime-demo.md)

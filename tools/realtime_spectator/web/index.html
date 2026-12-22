@@ -27,6 +27,19 @@
           <option value="relay-walk">Relay Walk</option>
         </select>
       </label>
+      <details class="recording-picker">
+        <summary>Watch a public recording</summary>
+        <p>Choose the match's <code>events.jsonl</code> file. It stays in this browser.</p>
+        <label>Public recording <input id="replay-file" type="file" accept=".jsonl,application/x-ndjson"></label>
+        <p id="replay-feedback" role="status"></p>
+        <div id="replay-controls" hidden>
+          <button id="replay-play" type="button">Play recording</button>
+          <label for="replay-position">Recording position</label>
+          <input id="replay-position" type="range" min="0" max="0" value="0">
+          <output id="replay-label" for="replay-position" aria-live="off">Event 0 of 0</output>
+          <button id="replay-exit" type="button">Return to live view</button>
+        </div>
+      </details>
       <p id="start-feedback" class="feedback" role="status" hidden></p>
       <p id="result" class="result" role="status" hidden></p>
       <div class="scene-panel">
@@ -43,10 +56,18 @@
           </label>
           <div class="scene-actions"><a href="#dialogue-heading" class="jump-link">Dialogue <span aria-hidden="true">↓</span></a><button id="zoom" type="button" aria-pressed="false">Enlarge room</button></div>
         </div>
+        <dl class="match-status" aria-label="Match status">
+          <div><dt>Goal</dt><dd id="match-goal">Waiting for room state</dd></div>
+          <div><dt>Speaking</dt><dd id="match-speaker">No one speaking</dd></div>
+          <div>
+            <dt>Status</dt>
+            <dd><span id="match-activity">Connecting</span><span id="match-block" hidden></span></dd>
+          </div>
+        </dl>
         <div id="stage-shell">
           <div id="stage-viewport">
             <div id="stage-scroll" class="stage-scroll" tabindex="0" aria-label="Room overview">
-              <div id="stage" class="stage" role="group" aria-label="Illustrated spectator room" aria-describedby="scene-description">
+              <div id="stage" class="stage" role="group" aria-label="Illustrated spectator room" aria-describedby="scene-description stage-readiness">
                 <canvas id="scenery" aria-hidden="true"></canvas>
                 <div id="actors" aria-hidden="true"></div>
                 <span id="await-scene">Waiting for the first world sample</span>
@@ -54,6 +75,7 @@
             </div>
             <div id="bubbles" aria-hidden="true"></div>
           </div>
+          <p id="stage-thinking" hidden aria-hidden="true"></p>
           <div id="stage-controls" class="speech-tools" role="group" aria-label="Stage controls">
             <div class="camera-control">
               <label for="stage-camera" class="visually-hidden">Camera</label>
@@ -86,6 +108,7 @@
             </div>
           </dialog>
           <p id="scene-description" class="visually-hidden">The room has not sent a world sample yet.</p>
+          <p id="stage-readiness" class="visually-hidden" role="status">No team replies pending.</p>
           <p id="announcements" class="visually-hidden" aria-live="polite" aria-atomic="true"></p>
         </div>
         <div id="sensor-view" hidden>
