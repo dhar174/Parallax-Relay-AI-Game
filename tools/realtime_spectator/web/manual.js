@@ -174,9 +174,9 @@ export class Manual {
     this.update(editor);
   }
 
-  ready(role, disposition, reason) {
+  ready(role, disposition, reason, window) {
     const editor = this.roles.get(role);
-    if (!editor?.slot) return;
+    if (!editor?.slot || editor.slot.window !== window) return;
     editor.sealed = true;
     this.report(editor, disposition === 'ready' || disposition === 'accepted' || disposition === 'ok' ?
       'Plan sealed for window ' + editor.slot.window + '.' : 'Slot closed · ' + (reason || disposition) + '.', !['ready', 'accepted', 'ok'].includes(disposition));

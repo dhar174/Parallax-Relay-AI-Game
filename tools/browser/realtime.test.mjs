@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { root, python, results, runPython } from './helpers.mjs';
@@ -15,8 +15,10 @@ before(async () => { await mkdir(output, {recursive: true}); browser = await chr
 after(async () => { if (browser) await browser.close(); });
 
 async function server(t, mode, ...options) {
-  const launch = mode === '--play' ? [mode, '--no-browser'] : ['--offline', mode, '--spectate'];
-  const child = spawn(python, ['-m', 'parallax_relay.realtime', ...launch, ...options],
+  const audited = mode === 'reactive-audit';
+  const launch = mode === '--play' ? [mode, '--no-browser'] : ['--offline', audited ? 'reactive' : mode, '--spectate'];
+  const entry = audited ? [join(root, 'tools/browser/audit_reactive.py')] : ['-m', 'parallax_relay.realtime'];
+  const child = spawn(python, [...entry, ...launch, ...options],
     {cwd: root, stdio: ['ignore', 'pipe', 'pipe']});
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
@@ -40,7 +42,7 @@ async function server(t, mode, ...options) {
   });
 }
 
-async function pageFor(t, origin, viewport, reducedMotion = 'no-preference', device = {}) {
+async function pageFor(t, origin, viewport, reducedMotion = 'no-preference', device = {}, {allowJournal403 = false} = {}) {
   const context = await browser.newContext({viewport, reducedMotion, serviceWorkers: 'block', ...device});
   const errors = [], external = [];
   await context.route('**/*', route => {
@@ -50,9 +52,9 @@ async function pageFor(t, origin, viewport, reducedMotion = 'no-preference', dev
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => errors.push(String(error)));
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('console', message => { if (message.type() === 'error' && !(allowJournal403 && /403 \(Forbidden\)/.test(message.text()))) errors.push(message.text()); });
   page.on('requestfailed', request => errors.push(`${request.url()}: ${request.failure()?.errorText}`));
-  page.on('response', response => {if (response.status() >= 400) errors.push(`${response.url()}: ${response.status()}`);});
+  page.on('response', response => {if (response.status() >= 400 && !(allowJournal403 && response.status() === 403 && response.url().includes('/api/events?'))) errors.push(`${response.url()}: ${response.status()}`);});
   t.after(async () => { await context.close(); assert.deepEqual(external, []); assert.deepEqual(errors, []); });
   await page.goto(origin);
   return page;
@@ -199,10 +201,17 @@ test('offline launcher switches rooms and plays again in the same tab', {timeout
   const phase = page.locator('#phase');
   const result = page.locator('#result:visible').filter({hasText: 'Checkpoint complete'});
   const id = page.locator('#run-id');
-  const match = async () => {
+  const match = async (capture = false) => {
     await page.getByRole('button', {name: 'Start match'}).click();
     await page.getByRole('button', {name: 'Restart Match'}).waitFor();
     assert.equal(await room.isDisabled(), true);
+    if (capture) {
+      await page.waitForFunction(() => {
+        const visibleSpeech = document.querySelector('.bubble.speaking');
+        return visibleSpeech?.dataset.bubble === document.querySelector('#match-speaker').textContent;
+      });
+      await screenshot(page, 'relay-status-playing-mobile');
+    }
     await result.waitFor({timeout: 35000});
     const discussions = (await events(page)).filter(row => row.kind === 'discussion');
     assert.ok(discussions.length > 0 && discussions.every(row => row.policy === 'every' && !row.skipped));
@@ -222,7 +231,8 @@ test('offline launcher switches rooms and plays again in the same tab', {timeout
   assert.equal(await page.locator('#stage-camera').inputValue(), 'SPECTRA');
   assert.notEqual(await id.textContent(), first);
   assert.equal(page.url(), origin);
-  await match();
+  await match(true);
+  await page.locator('#match-goal').filter({hasText: /^Team extracted$/}).waitFor();
   const relay = await id.textContent();
 
   await page.getByRole('button', {name: 'Play again'}).click();
@@ -241,6 +251,9 @@ test('offline launcher switches rooms and plays again in the same tab', {timeout
   await page.getByRole('button', {name: 'Start match'}).waitFor();
   assert.equal(await room.inputValue(), 'raised-span');
   assert.equal(page.url(), origin);
+  assert.equal(await page.locator('#match-goal').textContent(), 'Power the bridge');
+  assert.equal(await page.locator('#match-speaker').textContent(), 'No one speaking');
+  assert.equal(await page.locator('#match-block').isVisible(), false);
 });
 
 test('relay walk makes room for the service point and reaches extraction', {timeout: 65000}, async t => {
@@ -248,6 +261,12 @@ test('relay walk makes room for the service point and reaches extraction', {time
   const page = await pageFor(t, origin, {width: 1280, height: 850});
   await page.locator('#scene-heading').filter({hasText: 'relay walk'}).waitFor();
   assert.match(await page.locator('#goal-description').textContent(), /service the exit relay/);
+  await page.locator('#match-goal').filter({hasText: /^Power the bridge$/}).waitFor();
+  await page.evaluate(() => {
+    const goal = document.querySelector('#match-goal');
+    window.observedGoals = [goal.textContent];
+    new MutationObserver(() => window.observedGoals.push(goal.textContent)).observe(goal, {childList: true});
+  });
   const requested = Promise.withResolvers();
   const release = Promise.withResolvers();
   await page.route(origin + 'api/feed/PYRA/2', async route => {
@@ -265,7 +284,16 @@ test('relay walk makes room for the service point and reaches extraction', {time
   } finally {
     release.resolve();
   }
+  await page.waitForFunction(() => {
+    const visibleSpeech = document.querySelector('.bubble.speaking');
+    return visibleSpeech?.dataset.bubble === document.querySelector('#match-speaker').textContent;
+  });
+  await screenshot(page, 'relay-status-playing-desktop');
   await page.locator('#result:visible').filter({hasText: 'Checkpoint complete'}).waitFor({timeout: 45000});
+  assert.deepEqual(await page.evaluate(() => window.observedGoals), [
+    'Power the bridge', 'Recover the shard', 'Service the exit relay', 'Reach extraction', 'Team extracted',
+  ]);
+  assert.equal(await page.locator('#match-activity').textContent(), 'Match ended');
   assert.ok(await page.locator('#result').evaluate(node => node.getBoundingClientRect().bottom < innerHeight));
   const journal = await events(page);
   const consequence = journal.find(row => row.event_kind === 'relay_powered');
@@ -287,6 +315,86 @@ test('relay walk makes room for the service point and reaches extraction', {time
     });
   }), 'The room overview must still frame the robots after the extended walk');
   await screenshot(page, 'relay-walk-finished');
+});
+
+test('Relay Walk status explains outstanding replies, holds, and a blocked relay operation', {timeout: 45000}, async t => {
+  const {world, nextWorld, plans, block} = JSON.parse(runPython(['-c', `
+import json
+from parallax_relay.realtime import physics, two_route
+
+world = two_route.initial_world('right', room_version=two_route.RELAY_ROOM_VERSION)
+world.bridge_powered = world.shard_collected = True
+world.powered_route = 'right'
+for robot in world.robots.values():
+    robot.x, robot.y, robot.grounded = world.relay_x, physics.BANK_HEIGHT, True
+world.robots['SPECTRA'].x -= 2 * physics.TILE
+initial = world.snapshot()
+plans = {role: [{'kind': 'WAIT', 'ticks': 6}] for role in world.robots}
+plans['FLUX'] = [{'kind': 'REROUTE'}]
+block = next(event for event in physics.step(world, plans, 0) if event['kind'] == 'blocked')
+block.update(event_kind=block['kind'], kind='consequence', window=1)
+print(json.dumps(dict(world=initial, nextWorld=world.snapshot(), plans=plans, block=block)))
+`]));
+  const origin = await server(t, 'two-route', '--relay-walk', '--viable-route', 'right');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const info = await page.evaluate(async () => (await (await fetch('/api/status')).json()));
+  const match = {...(await events(page)).find(row => row.kind === 'match'), run_id: undefined, world};
+  assert.equal(match.room_version, 'two-route-relay-walk-v2');
+  let runId = info.run_id;
+  let journal = [match];
+  await page.route('**/api/status', route => route.fulfill({json: {...info, run_id: runId}}));
+  await page.route('**/api/events?after=*', route => {
+    const after = Number(new URL(route.request().url()).searchParams.get('after'));
+    const entries = journal.slice(after);
+    return route.fulfill({json: {events: entries.map((event, index) => ({
+      tick: world.tick, ...event, seq: after + index + 1,
+    })), cursor: journal.length, run_id: runId, has_more: false}});
+  });
+  await page.reload();
+  const goal = page.locator('#match-goal');
+  const activity = page.locator('#match-activity');
+  const speaker = page.locator('#match-speaker');
+  const blocked = page.locator('#match-block');
+  await goal.filter({hasText: /^Service the exit relay$/}).waitFor();
+  assert.equal(await blocked.isVisible(), false);
+  journal.push({kind: 'discussion', window: 1, policy: 'every', skipped: false},
+    {kind: 'phase_open', window: 1, phase: 'broadcast'},
+    ...['FLUX', 'SPECTRA'].map(role => ({kind: 'ready', window: 1, phase: 'broadcast', role, disposition: 'ready'})));
+  await activity.filter({hasText: /^Waiting for discussion replies from PYRA$/}).waitFor();
+  await screenshot(page, 'relay-status-waiting-desktop');
+
+  journal.push({kind: 'ready', window: 1, phase: 'broadcast', role: 'PYRA', disposition: 'ready'},
+    {kind: 'dialogue', window: 1, phase: 'broadcast', role: 'FLUX', text: 'I will try the exit relay.'},
+    {kind: 'phase_closed', window: 1, phase: 'broadcast'});
+  await speaker.filter({hasText: /^FLUX$/}).waitFor();
+  assert.equal(await page.locator('.bubble.speaking').getAttribute('data-bubble'), 'FLUX');
+  await activity.filter({hasText: /^Preparing the next team action$/}).waitFor();
+
+  journal.push({kind: 'phase_open', window: 1, phase: 'commit'});
+  await activity.filter({hasText: /Waiting for action plans from/}).waitFor();
+  journal.push({kind: 'phase_closed', window: 1, phase: 'commit'},
+    {kind: 'window_started', window: 1, plans, dispositions: {SPECTRA: 'ok', PYRA: 'timeout', FLUX: 'ok'}},
+    block, {kind: 'state', world: nextWorld, tick: nextWorld.tick});
+  await activity.filter({hasText: /^SPECTRA planned a hold$/}).waitFor();
+  await blocked.filter({hasText: 'Blocked · FLUX · ' + block.text}).waitFor();
+  for (const [layout, width] of [['desktop', 1280], ['mobile', 390]]) {
+    await page.setViewportSize({width, height: 850});
+    assert.ok(await page.locator('.match-status').evaluate(node => {
+      const viewport = document.querySelector('#stage-viewport');
+      const strip = node.getBoundingClientRect();
+      return node.scrollWidth <= node.clientWidth && strip.bottom <= viewport.getBoundingClientRect().top;
+    }), `Status strip must fit above the ${layout} stage`);
+    await screenshot(page, 'relay-status-blocked-' + layout);
+  }
+
+  journal.push({kind: 'window_started', window: 2, plans, dispositions: {}});
+  await activity.filter({hasText: /^Carrying out the released plans$/}).waitFor();
+  assert.equal(await blocked.isVisible(), false);
+  runId = info.run_id + '-restart';
+  journal = [match];
+  await page.locator('#run-id').filter({hasText: runId}).waitFor();
+  await speaker.filter({hasText: /^No one speaking$/}).waitFor();
+  assert.equal(await blocked.isVisible(), false);
 });
 
 test('adaptive Raised Span keeps its pacing through a fullscreen camera change', {timeout: 60000}, async t => {
@@ -427,9 +535,7 @@ test('reactive spectator waits for Start and runs multiple real windows', {timeo
   await page.waitForFunction(count => document.querySelectorAll('#transcript [data-seq]').length >= count, beforeReload.length);
   const afterReload = await page.locator('#transcript [data-seq]').evaluateAll(nodes => nodes.map(node => node.dataset.seq));
   assert.deepEqual(afterReload, beforeReload, 'Reload restores each published message once');
-  const latestGroup = page.locator('#transcript section').last();
-  const latestFirst = await latestGroup.locator('article').first().locator('p').textContent();
-  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), latestFirst);
+  assert.equal(await page.locator('.bubble.speaking').count(), 0, 'Refreshing the same tab does not repeat queued speech');
   const finishedRun = await page.locator('#run-id').textContent();
   await page.getByRole('button', {name: 'Play again'}).click();
   await page.waitForFunction(previous => {
@@ -1106,4 +1212,1524 @@ test('catalog replay loads the exact player PNGs from offline provider requests'
     }
     await page.locator('.sensors').screenshot({path: join(output, 'catalog-' + room + '.png')});
   }
+});
+
+async function phaseFixture(page) {
+  const original = await events(page);
+  const match = original.find(event => event.kind === 'match');
+  assert.ok(match);
+  const runId = match.run_id;
+  const world = presentationFixture();
+  const journal = [{...match, world}];
+  let unavailable = false, through = Infinity;
+  await page.route('**/api/events?after=*', route => {
+    if (unavailable) return route.fulfill({json: {}});
+    const after = Number(new URL(route.request().url()).searchParams.get('after'));
+    const all = journal.slice(0, through).map((event, index) => ({...event,
+      run_id: runId, seq: index + 1, tick: event.tick ?? world.tick}));
+    const reset = after > all.length;
+    return route.fulfill({json: {events: reset ? all : all.filter(event => event.seq > after),
+      cursor: all.length, run_id: runId, has_more: false, reset}});
+  });
+  await page.clock.install();
+  await page.reload();
+  await page.locator('[data-robot="SPECTRA"] .robot-art:visible').waitFor();
+  return {world, journal, disconnect(value) { unavailable = value; }, limit(value) { through = value; }};
+}
+
+test('inference presentation follows public readiness, stays active, and does not repeat speech after reconnect',
+  {timeout: 45000}, async t => {
+    const origin = await server(t, 'reactive');
+    const page = await pageFor(t, origin, {width: 1280, height: 850});
+    const fixture = await phaseFixture(page);
+    const {journal} = fixture;
+    journal.push({kind: 'phase_open', window: 1, phase: 'broadcast'});
+    await page.clock.runFor(300);
+    await page.locator('#phase').filter({hasText: /^Broadcast$/}).waitFor();
+    const indicators = page.locator('.thinking-indicator:visible');
+    assert.equal(await indicators.count(), 3);
+    await page.evaluate(() => {
+      window.blinkCounts = {};
+      for (const blink of document.querySelectorAll('.robot-blink')) {
+        const role = blink.parentElement.dataset.robot;
+        window.blinkCounts[role] = 0;
+        new MutationObserver(() => { if (!blink.hidden) window.blinkCounts[role]++; })
+          .observe(blink, {attributes: true, attributeFilter: ['hidden']});
+      }
+    });
+    const before = await page.locator('#stage').getAttribute('data-tick');
+    const frames = [], motions = [], lights = [];
+    for (let second = 1; second <= 10; second++) {
+      await page.clock.runFor(1000);
+      frames.push(await page.locator('[data-robot="SPECTRA"] .robot-art').evaluate(node => node.style.backgroundPosition));
+      motions.push(await page.locator('[data-robot="PYRA"] .robot-art').evaluate(node => node.style.transform));
+      lights.push(await page.locator('.machine-light').first().evaluate(node => node.style.opacity));
+      if (second === 3) journal.push({kind: 'ready', window: 1, phase: 'broadcast', role: 'SPECTRA',
+        disposition: 'ready', notes: 'PRIVATE_SENTINEL_SHOULD_NOT_APPEAR'});
+      if (second === 6) journal.push({kind: 'ready', window: 1, phase: 'broadcast', role: 'FLUX', disposition: 'fallback'});
+      if (second === 8) journal.push({kind: 'ready', window: 2, phase: 'broadcast', role: 'PYRA', disposition: 'ready'});
+    }
+    assert.equal(await page.locator('#stage').getAttribute('data-tick'), before);
+    assert.ok(new Set(frames).size > 1 && new Set(motions).size > 4 && new Set(lights).size > 4);
+    assert.ok(Object.values(await page.evaluate(() => window.blinkCounts)).every(count => count > 0),
+      'Each robot blinks during the ten-second wait');
+    assert.equal(await indicators.count(), 1);
+    assert.equal(await page.locator('[data-bubble="PYRA"] .thinking-indicator').isVisible(), true);
+    assert.equal(await page.locator('[data-robot="PYRA"]').getAttribute('data-thinking'), 'true');
+    assert.equal(await page.locator('#transcript article').count(), 0);
+    assert.doesNotMatch(await page.locator('body').textContent(), /PRIVATE_SENTINEL/);
+    await page.locator('#stage-viewport').screenshot({path: join(output, 'phase-2d-inference.png')});
+
+    journal.push({kind: 'ready', window: 1, phase: 'broadcast', role: 'PYRA', disposition: 'ready'},
+      {kind: 'dialogue', window: 1, phase: 'broadcast', role: 'SPECTRA', text: 'The bridge is ahead.'},
+      {kind: 'phase_closed', window: 1, phase: 'broadcast'});
+    await page.clock.runFor(300);
+    await page.locator('.bubble.speaking').waitFor();
+    assert.equal(await indicators.count(), 0);
+    assert.equal(await page.locator('[data-robot="PYRA"]').getAttribute('data-attention'), 'speaker');
+    assert.equal(await page.locator('[data-robot="PYRA"]').getAttribute('data-gaze'), 'left');
+    await page.locator('#stage-viewport').screenshot({path: join(output, 'phase-2d-speech.png')});
+    await page.locator('#stage-camera').selectOption('PYRA');
+    await page.locator('#stage-viewport[data-speech-docked]').waitFor();
+    journal.push({kind: 'phase_open', window: 2, phase: 'commit'});
+    await page.clock.runFor(300);
+    assert.equal(await page.locator('[data-robot="PYRA"] .thought-badge').isVisible(), true,
+      'Readiness remains visible when current speech is docked');
+    await page.clock.runFor(3000);
+    assert.equal(await page.locator('.bubble.speaking').count(), 0);
+
+    fixture.disconnect(true);
+    await page.clock.runFor(500);
+    await page.locator('#connection').filter({hasText: /^Reconnecting$/}).waitFor();
+    fixture.disconnect(false);
+    await page.clock.runFor(2000);
+    await page.locator('#connection').filter({hasText: /^Connected$/}).waitFor();
+    assert.equal(await page.locator('#transcript article').count(), 1);
+    assert.equal(await page.locator('.bubble.speaking').count(), 0);
+
+    fixture.limit(journal.length - 1);
+    await page.clock.runFor(2000);
+    assert.equal(await page.locator('#transcript article').count(), 1);
+    assert.equal(await page.locator('.bubble.speaking').count(), 0, 'A cursor rebuild does not repeat delivered speech');
+    fixture.limit(Infinity);
+    await page.reload();
+    await page.locator('#transcript article').waitFor();
+    assert.equal(await page.locator('.bubble.speaking').count(), 0, 'Refreshing the same tab does not repeat delivered speech');
+  });
+
+test('reduced motion keeps the readiness content while decorative motion stops', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 390, height: 844}, 'reduce');
+  const {journal} = await phaseFixture(page);
+  journal.push({kind: 'phase_open', window: 1, phase: 'commit'});
+  await page.clock.runFor(300);
+  await page.locator('[data-ready="PYRA"]').filter({hasText: /Pending/}).waitFor();
+  assert.equal(await page.locator('[data-bubble="PYRA"] .thinking-indicator').isVisible(), true);
+  assert.match(await page.locator('#stage-readiness').textContent(), /PYRA: thinking/);
+  const before = await page.locator('[data-robot="PYRA"] .robot-art').evaluate(node => [node.style.transform, node.style.backgroundPosition]);
+  await page.clock.runFor(5000);
+  const after = await page.locator('[data-robot="PYRA"] .robot-art').evaluate(node => [node.style.transform, node.style.backgroundPosition]);
+  assert.deepEqual(after, before);
+  assert.equal(await page.locator('.ambient-mote:visible').count(), 0);
+  assert.equal(await page.locator('.robot-blink:visible, .robot-detail:visible').count(), 0);
+  journal.push({kind: 'ready', window: 1, phase: 'commit', role: 'PYRA', disposition: 'fallback'});
+  await page.clock.runFor(300);
+  await page.locator('[data-ready="PYRA"]').filter({hasText: /Fallback/}).waitFor();
+  assert.equal(await page.locator('[data-bubble="PYRA"] .thinking-indicator').isVisible(), false);
+  assert.match(await page.locator('#stage-readiness').textContent(), /PYRA: fallback/);
+  await page.locator('#stage-viewport').screenshot({path: join(output, 'phase-2d-reduced-mobile.png')});
+});
+
+test('offline delayed callout keeps the room animated for a real ten-second phase', {timeout: 45000}, async t => {
+  const origin = await server(t, 'two-route', '--viable-route', 'right', '--first-callout-delay', '10', '--phase-timeout', '20');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('#start:enabled').click();
+  await page.locator('[data-ready="SPECTRA"][data-state="ready"]').waitFor();
+  await page.locator('[data-ready="PYRA"][data-state="ready"]').waitFor();
+  assert.equal(await page.locator('[data-ready="FLUX"]').getAttribute('data-state'), 'pending');
+  assert.equal(await page.locator('[data-robot="FLUX"] .thought-badge').isVisible(), true);
+  const tick = await page.locator('#stage').getAttribute('data-tick');
+  const before = await page.locator('[data-robot="FLUX"] .robot-art').evaluate(node => node.style.transform);
+  await page.waitForTimeout(2000);
+  assert.notEqual(await page.locator('[data-robot="FLUX"] .robot-art').evaluate(node => node.style.transform), before);
+  assert.equal(await page.locator('#stage').getAttribute('data-tick'), tick);
+  assert.equal(await page.locator('#transcript article').count(), 0);
+  await page.locator('#stage-viewport').screenshot({path: join(output, 'phase-2d-live-offline-delay.png')});
+  await page.locator('#transcript article').first().waitFor({timeout: 15000});
+  const rows = await events(page);
+  const late = rows.find(event => event.kind === 'ready' && event.window === 1 && event.phase === 'broadcast' && event.role === 'FLUX');
+  assert.ok(late.elapsed_seconds >= 10, 'The offline controller really waited ten seconds');
+});
+
+test('public recording playback uses recorded waits, supports pause and seek, and keeps earlier speech silent',
+  {timeout: 45000}, async t => {
+    const origin = await server(t, 'reactive');
+    const page = await pageFor(t, origin, {width: 1280, height: 850});
+    const match = (await events(page)).find(event => event.kind === 'match');
+    const rows = [
+      {...match, world: presentationFixture(), wall_seconds: 0},
+      {kind: 'phase_open', phase: 'broadcast', wall_seconds: 0},
+      {kind: 'ready', phase: 'broadcast', role: 'SPECTRA', disposition: 'ready', wall_seconds: 1},
+      {kind: 'ready', phase: 'broadcast', role: 'FLUX', disposition: 'ready', wall_seconds: 2},
+      {kind: 'ready', phase: 'broadcast', role: 'PYRA', disposition: 'ready', wall_seconds: 10},
+      {kind: 'dialogue', phase: 'broadcast', role: 'SPECTRA', text: 'Released after the barrier.', wall_seconds: 10},
+      {kind: 'phase_closed', phase: 'broadcast', wall_seconds: 10},
+      {kind: 'state', world: presentationFixture(), wall_seconds: 11},
+    ].map((row, i) => ({...row, run_id: match.run_id, seq: i + 1, tick: 1, window: 1}));
+    await page.clock.install();
+    await page.locator('.recording-picker summary').click();
+    await page.locator('#replay-file').setInputFiles({name: 'events.jsonl', mimeType: 'application/x-ndjson',
+      buffer: Buffer.from(rows.map(row => JSON.stringify(row)).join('\n'))});
+    await page.locator('#replay-controls:visible').waitFor();
+    assert.equal(await page.locator('#start').isDisabled(), true);
+    await page.getByRole('button', {name: 'Play recording'}).click();
+    await page.clock.runFor(5000);
+    assert.equal(await page.locator('[data-bubble="PYRA"] .thinking-indicator').isVisible(), true);
+    assert.equal(await page.locator('#transcript article').count(), 0);
+    await page.getByRole('button', {name: 'Pause recording'}).click();
+    await page.clock.runFor(3000);
+    assert.equal(await page.locator('#transcript article').count(), 0);
+    await page.getByRole('button', {name: 'Play recording'}).click();
+    await page.clock.runFor(4900);
+    assert.equal(await page.locator('#transcript article').count(), 0);
+    await page.clock.runFor(400);
+    await page.locator('.bubble.speaking .bubble-message').filter({hasText: 'Released after the barrier.'}).waitFor();
+    assert.equal(await page.locator('[data-bubble="PYRA"] .thinking-indicator').isVisible(), false);
+    await page.locator('#replay-position').fill('2');
+    await page.locator('#replay-position').dispatchEvent('input');
+    assert.equal(await page.locator('[data-bubble="PYRA"] .thinking-indicator').isVisible(), true);
+    assert.equal(await page.locator('#transcript article').count(), 0);
+    await page.locator('#replay-position').fill('7');
+    await page.locator('#replay-position').dispatchEvent('input');
+    assert.equal(await page.locator('#transcript article').count(), 1);
+    assert.equal(await page.locator('.bubble.speaking').count(), 0, 'Seeking does not play prior speech');
+    await page.locator('#replay-file').setInputFiles({name: 'private.jsonl', mimeType: 'application/x-ndjson',
+      buffer: Buffer.from('{"kind":"role_observation","data":{"hud":"secret"}}')});
+    await page.locator('#replay-feedback').filter({hasText: /ordered public events/}).waitFor();
+    assert.doesNotMatch(await page.locator('body').textContent(), /secret/);
+  });
+
+test('opening a recording ignores a failed live poll already in flight', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('#connection').filter({hasText: /^Connected$/}).waitFor();
+  const match = (await events(page)).find(event => event.kind === 'match');
+  const pending = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route('**/api/events?after=*', async route => {
+    pending.resolve();
+    await release.promise;
+    await route.fulfill({json: {}});
+  });
+  try {
+    await pending.promise;
+    await page.locator('.recording-picker summary').click();
+    await page.locator('#replay-file').setInputFiles({name: 'events.jsonl', mimeType: 'application/x-ndjson',
+      buffer: Buffer.from(JSON.stringify({...match, world: presentationFixture()}) + '\n')});
+    await page.locator('#replay-controls:visible').waitFor();
+    release.resolve();
+    await page.waitForTimeout(500);
+    assert.equal(await page.locator('#connection').textContent(), 'Recording');
+    assert.equal(await page.locator('#stage').getAttribute('data-tick'), '1');
+  } finally {
+    release.resolve();
+  }
+});
+
+test('motion preference leaves complete offline simulation, collisions, and sampled player inputs identical',
+  {timeout: 90000}, async t => {
+    const directory = await mkdtemp(join(output, 'motion-comparison-'));
+    const paths = [join(directory, 'animated'), join(directory, 'reduced')];
+    const origins = await Promise.all(paths.map(path => server(t, 'reactive-audit', '--adaptive', '--discussion', 'every', '--out', path)));
+    const pages = await Promise.all(origins.map((origin, index) =>
+      pageFor(t, origin, {width: 1280, height: 850}, index ? 'reduce' : 'no-preference')));
+    await Promise.all(pages.map(page => page.locator('#start:enabled').click()));
+    await Promise.all(pages.map(page => page.locator('#result:visible').filter({hasText: 'Checkpoint complete'}).waitFor({timeout: 60000})));
+    const lines = async (path, file) => (await readFile(join(path, file), 'utf8')).trim().split('\n').map(JSON.parse);
+    const recordings = await Promise.all(paths.map(async path => {
+      const simulation = (await lines(path, 'simulation.jsonl')).map(({run_id, ...record}) => record);
+      const collisions = (await lines(path, 'events.jsonl')).filter(event => event.kind === 'consequence')
+        .map(({run_id, seq, wall_seconds, ...event}) => event);
+      const observations = (await lines(path, 'private.jsonl')).filter(record => record.kind === 'role_observation')
+        .map(({tick, window, data}) => ({tick, window, data}));
+      const journal = await lines(path, 'events.jsonl');
+      const result = journal.find(event => event.kind === 'result');
+      assert.ok(result && result.world && Object.keys(result.world.robots).length === 3, 'Final public world exists');
+      const requests = (await lines(path, 'request_hashes.jsonl')).sort((a, b) =>
+        `${a.window}/${a.phase}/${a.role}`.localeCompare(`${b.window}/${b.phase}/${b.role}`));
+      const expected = journal.filter(event => event.kind === 'phase_open').flatMap(event =>
+        ['SPECTRA', 'PYRA', 'FLUX'].map(role => `${event.window}/${event.phase}/${role}`)).sort();
+      assert.ok(expected.length > 0);
+      assert.deepEqual(requests.map(r => `${r.window}/${r.phase}/${r.role}`).sort(), expected);
+      const privateNotes = (await lines(path, 'private.jsonl')).filter(record => record.kind === 'private_notes')
+        .map(({tick, window, data}) => ({tick, window, data}));
+      const dialogue = journal.filter(event => event.kind === 'dialogue')
+        .map(({run_id, seq, wall_seconds, ...event}) => event);
+      return {simulation, collisions, observations, requests, privateNotes, dialogue,
+        result: {completed: result.completed, stop_reason: result.stop_reason, tick: result.tick, world: result.world}};
+    }));
+    assert.ok(recordings[0].collisions.length > 0 && recordings[0].observations.length > 0);
+    assert.ok(recordings[0].privateNotes.length > 0 && recordings[0].dialogue.length > 0);
+    assert.ok(recordings[0].requests.some(request => request.phase === 'commit' && request.has_public_votes),
+      'The compared inputs include released public vote context');
+    assert.ok(recordings[0].collisions.some(event => event.event_kind === 'landing'));
+    for (const field of ['simulation', 'collisions', 'observations', 'requests', 'privateNotes', 'dialogue', 'result']) {
+      assert.ok(JSON.stringify(recordings[0][field]) === JSON.stringify(recordings[1][field]),
+        `${field} differs between animated and reduced-motion spectators`);
+    }
+    const recorded = await lines(paths[0], 'events.jsonl');
+    const readyIndex = recorded.findIndex(event => event.kind === 'ready' && event.phase === 'broadcast');
+    const checkpointIndex = recorded.findIndex(event => event.kind === 'checkpoint');
+    assert.ok(readyIndex > 0 && checkpointIndex > readyIndex);
+    const replay = pages[0];
+    await replay.locator('.recording-picker summary').click();
+    await replay.locator('#replay-file').setInputFiles(join(paths[0], 'events.jsonl'));
+    await replay.locator('#replay-controls:visible').waitFor();
+    await replay.locator('#replay-position').fill(String(readyIndex + 1));
+    await replay.locator('#replay-position').dispatchEvent('input');
+    assert.equal(await replay.locator(`[data-ready="${recorded[readyIndex].role}"]`).getAttribute('data-state'), 'ready');
+    assert.equal(await replay.locator('#transcript article').count(), 0);
+    await replay.locator('#replay-position').fill(String(checkpointIndex + 1));
+    await replay.locator('#replay-position').dispatchEvent('input');
+    assert.equal(await replay.locator('#stage').getAttribute('data-tick'), String(recorded[checkpointIndex].tick));
+    assert.equal(await replay.locator('.bubble.speaking').count(), 0);
+  });
+
+let remediationRecording;
+async function advanceReplayClock(page, ms, label) {
+  let timer;
+  try {
+    await Promise.race([page.clock.runFor(ms), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('Virtual replay clock stalled during ' + label)), 15000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+async function genuinePublicRecording() {
+  if (!remediationRecording) remediationRecording = (async () => {
+    const retained = process.env.PARALLAX_TEST_PUBLIC_RECORDING;
+    if (retained) return {file: retained, rows: (await readFile(retained, 'utf8')).trim().split('\n').map(JSON.parse)};
+    const directory = await mkdtemp(join(output, 'remediation-recorded-'));
+    const path = join(directory, 'match');
+    runPython(['-m', 'parallax_relay.realtime', '--offline', 'reactive', '--adaptive', '--out', path]);
+    const file = join(path, 'events.jsonl');
+    return {file, rows: (await readFile(file, 'utf8')).trim().split('\n').map(JSON.parse)};
+  })();
+  return remediationRecording;
+}
+
+test('F1 pausing a real recording holds the current conversation', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.clock.install();
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.locator('#replay-controls:visible').waitFor();
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  const dialogue = recording.rows.find(row => row.kind === 'dialogue');
+  assert.ok(dialogue && Number.isFinite(dialogue.wall_seconds));
+  await advanceReplayClock(page, Math.ceil(dialogue.wall_seconds * 1000 + 250), 'first released dialogue');
+  await page.locator('.bubble.speaking').waitFor();
+  await advanceReplayClock(page, 300, 'pre-pause reading');
+  await page.getByRole('button', {name: 'Pause recording'}).click();
+  const sample = () => page.evaluate(() => ({position: document.querySelector('#replay-label').textContent,
+    speaker: document.querySelector('.bubble.speaking')?.dataset.bubble,
+    text: document.querySelector('.bubble.speaking .bubble-message')?.textContent,
+    scroll: document.querySelector('.bubble.speaking .bubble-message')?.scrollTop}));
+  const before = await sample();
+  await advanceReplayClock(page, 9000, 'paused recording');
+  const after = await sample();
+  assert.deepEqual(after, before, 'Pausing must hold the active released line and its reading position');
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await advanceReplayClock(page, 500, 'resumed reading');
+  assert.equal((await sample()).speaker, before.speaker, 'The remaining reading time survives the pause');
+  await advanceReplayClock(page, 10000, 'next released line');
+  assert.notEqual((await sample()).speaker, before.speaker, 'The next queued message eventually appears');
+});
+
+test('F3 a cursor rebuild does not redeliver an accessibility announcement', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const dialogue = recording.rows.filter(row => row.window === 1 && row.phase === 'broadcast' && row.kind === 'dialogue');
+  assert.equal(dialogue.length, 3);
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const info = await page.evaluate(async () => (await (await fetch('/api/status')).json()));
+  const rows = recording.rows.map(row => ({...row, run_id: info.run_id}));
+  let through = dialogue[0].seq - 1;
+  await page.route('**/api/events?after=*', route => {
+    const after = Number(new URL(route.request().url()).searchParams.get('after'));
+    const reset = after > through;
+    return route.fulfill({json: {run_id: info.run_id, cursor: through, reset, has_more: false,
+      events: rows.filter(row => row.seq <= through && (reset || row.seq > after))}});
+  });
+  await page.addInitScript(() => {
+    addEventListener('DOMContentLoaded', () => {
+      const target = document.querySelector('#announcements');
+      new MutationObserver(() => {
+        if (!target.textContent) return;
+        const previous = JSON.parse(sessionStorage.getItem('test-announcements') || '[]');
+        previous.push(target.textContent);
+        sessionStorage.setItem('test-announcements', JSON.stringify(previous));
+      }).observe(target, {childList: true, characterData: true, subtree: true});
+    });
+  });
+  await page.clock.install();
+  await page.reload();
+  await page.locator('#journal-seq').filter({hasText: String(through)}).waitFor();
+  through = dialogue.at(-1).seq;
+  await page.clock.runFor(500);
+  await page.waitForFunction(() => document.querySelector('#announcements').textContent.length > 0);
+  const before = await page.evaluate(() => JSON.parse(sessionStorage.getItem('test-announcements') || '[]').length);
+  assert.equal(before, 1);
+  await page.reload();
+  await page.locator('#transcript article').last().waitFor();
+  through = dialogue[0].seq - 1;
+  await page.clock.runFor(500);
+  await page.locator('#journal-seq').filter({hasText: String(through)}).waitFor();
+  through = dialogue.at(-1).seq;
+  await page.clock.runFor(500);
+  await page.locator('#transcript article').last().waitFor();
+  const after = await page.evaluate(() => JSON.parse(sessionStorage.getItem('test-announcements') || '[]').length);
+  assert.equal(after, before, 'A rebuilt public conversation must not be announced twice');
+  const next = rows.filter(row => row.window === 2 && row.phase === 'broadcast' && row.kind === 'dialogue');
+  assert.equal(next.length, 3);
+  through = next.at(-1).seq;
+  await page.clock.runFor(1000);
+  assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('test-announcements') || '[]').length), before + 1,
+    'A new conversation is announced once after recovery');
+});
+
+test('F5 readiness after phase closure cannot overwrite the final role status', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const {journal} = await phaseFixture(page);
+  const advance = async () => {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      await page.clock.runFor(150);
+      if (await page.locator('#journal-seq').textContent() === String(journal.length)) return;
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    assert.fail('The synthetic public journal did not reach the requested event');
+  };
+  journal.push({kind: 'phase_open', window: 1, phase: 'broadcast'},
+    {kind: 'ready', window: 1, phase: 'broadcast', role: 'SPECTRA', disposition: 'ready'},
+    {kind: 'phase_closed', window: 1, phase: 'broadcast'});
+  await advance();
+  assert.equal(await page.locator('[data-ready="SPECTRA"]').getAttribute('data-state'), 'ready');
+  journal.push({kind: 'ready', window: 1, phase: 'broadcast', role: 'SPECTRA', disposition: 'fallback'});
+  await advance();
+  await page.locator('#journal-seq').filter({hasText: String(journal.length)}).waitFor();
+  assert.equal(await page.locator('[data-ready="SPECTRA"]').getAttribute('data-state'), 'ready');
+  journal.push({kind: 'phase_open', window: 2, phase: 'broadcast'},
+    {kind: 'dialogue', window: 2, phase: 'broadcast', role: 'SPECTRA', text: 'New conversation.'},
+    {kind: 'ready', window: 2, phase: 'broadcast', role: 'PYRA', disposition: 'ready'},
+    {kind: 'ready', window: 2, phase: 'broadcast', role: 'PYRA', disposition: 'fallback'},
+    {kind: 'ready', window: 1, phase: 'broadcast', role: 'FLUX', disposition: 'ready'},
+    {kind: 'phase_closed', window: 1, phase: 'broadcast'});
+  await advance();
+  assert.equal(await page.locator('[data-ready="PYRA"]').getAttribute('data-state'), 'ready');
+  assert.equal(await page.locator('[data-ready="FLUX"]').getAttribute('data-state'), 'pending');
+  assert.match(await page.locator('#stage-readiness').textContent(), /FLUX: thinking/);
+  assert.doesNotMatch(await page.locator('#announcements').textContent(), /New conversation/);
+  journal.push({kind: 'ready', window: 2, phase: 'broadcast', role: 'FLUX', disposition: 'fallback'},
+    {kind: 'phase_closed', window: 2, phase: 'broadcast'});
+  await advance();
+  assert.equal(await page.locator('[data-ready="FLUX"]').getAttribute('data-state'), 'fallback');
+  assert.match(await page.locator('#stage-readiness').textContent(), /No team replies pending/);
+});
+
+test('F6 seeking a completed real recording to zero clears the room', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.clock.install();
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.locator('#replay-controls:visible').waitFor();
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await page.clock.fastForward(120000);
+  await page.locator('#result:visible').waitFor();
+  await page.locator('#replay-position').fill('0');
+  await page.locator('#replay-position').dispatchEvent('input');
+  assert.doesNotMatch(await page.locator('#match-activity').textContent(), /Match ended/);
+  assert.equal(await page.locator('.machine-light:visible').count(), 0);
+  assert.equal(await page.locator('[data-robot] .robot-art:visible').count(), 0);
+  assert.equal(await page.locator('#scenery').isVisible(), false);
+  assert.equal(await page.locator('#scene-heading').textContent(), 'Waiting for a room');
+  assert.equal(await page.locator('#match-activity').textContent(), 'Before recording');
+  await page.locator('#replay-position').fill('1');
+  await page.locator('#replay-position').dispatchEvent('input');
+  assert.match(await page.locator('#scene-heading').textContent(), /Raised Span/);
+  assert.equal(await page.locator('#result').isVisible(), false);
+  assert.equal(await page.locator('#transcript article').count(), 0);
+});
+
+test('F8 pending cues avoid neighboring sprites and labels at actual narrow-room positions', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 360, height: 850});
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.locator('#replay-controls:visible').waitFor();
+  const open = recording.rows.findIndex(row => row.kind === 'phase_open');
+  assert.ok(open > 0);
+  await page.locator('#replay-position').fill(String(open + 1));
+  await page.locator('#replay-position').dispatchEvent('input');
+  const overlapping = await page.evaluate(() => {
+    const visible = node => !node.hidden && node.getClientRects().length > 0;
+    const badges = [...document.querySelectorAll('.thought-badge')].filter(visible);
+    const sprites = [...document.querySelectorAll('.robot-art')].filter(visible);
+    const labels = [...document.querySelectorAll('.bubble')].filter(visible);
+    const hit = (a, b) => { const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
+      return x.left < y.right && x.right > y.left && x.top < y.bottom && x.bottom > y.top; };
+    return badges.some(badge => [...sprites.filter(sprite => sprite.parentElement !== badge.parentElement), ...labels]
+      .some(other => hit(badge, other)));
+  });
+  await page.locator('#stage-viewport').screenshot({path: join(output, 'remediation-F8-after.png')});
+  assert.equal(overlapping, false, 'Visible thinking badges must not overlap labels or neighboring sprites');
+  assert.match(await page.locator('#stage-thinking').textContent(), /SPECTRA.*PYRA.*FLUX/);
+});
+
+test('F2 failed replacement stays usable and hostile imported text remains inert', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const controls = [];
+  page.on('request', request => { if (request.method() !== 'GET') controls.push(request.url()); });
+  await page.clock.install();
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.locator('#replay-controls:visible').waitFor();
+  const saved = await page.locator('#replay-label').textContent();
+  const invalid = [recording.rows[0], {...recording.rows[1], kind: 'window_started',
+    plans: {PYRA: [null]}, dispositions: {PYRA: 'ok'}}];
+  await page.locator('#replay-file').setInputFiles({name: 'invalid.jsonl', mimeType: 'application/x-ndjson',
+    buffer: Buffer.from(invalid.map(row => JSON.stringify(row)).join('\n'))});
+  await page.locator('#replay-feedback').filter({hasText: /line 2/}).waitFor();
+  assert.equal(await page.locator('#replay-label').textContent(), saved);
+  const hostile = '<img src=x onerror="window.__recordingExecuted=1">';
+  const rows = recording.rows.map(row => row.kind === 'dialogue' ? {...row, text: hostile} : row);
+  await page.locator('#replay-file').setInputFiles({name: 'hostile.jsonl', mimeType: 'application/x-ndjson',
+    buffer: Buffer.from(rows.map(row => JSON.stringify(row)).join('\n'))});
+  await page.locator('#replay-feedback').filter({hasText: /Loaded public events/}).waitFor();
+  const first = rows.findIndex(row => row.kind === 'dialogue');
+  await page.locator('#replay-position').fill(String(first + 1));
+  await page.locator('#replay-position').dispatchEvent('input');
+  assert.match(await page.locator('#transcript').textContent(), /<img src=x/);
+  assert.equal(await page.locator('#transcript img').count(), 0);
+  assert.equal(await page.evaluate(() => window.__recordingExecuted), undefined);
+  assert.deepEqual(controls, []);
+});
+
+test('F2 an unexpected seek rendering error stops safely and permits recovery', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.locator('#replay-controls:visible').waitFor();
+  await page.evaluate(() => {
+    const append = Element.prototype.append;
+    Element.prototype.append = function(...nodes) {
+      if (this.id === 'transcript') { Element.prototype.append = append; throw Error('Injected rendering failure'); }
+      return append.apply(this, nodes);
+    };
+  });
+  const first = recording.rows.findIndex(row => row.kind === 'dialogue');
+  await page.locator('#replay-position').fill(String(first + 1));
+  await page.locator('#replay-position').dispatchEvent('input');
+  await page.locator('#replay-feedback').filter({hasText: /could not be displayed/}).waitFor();
+  assert.match(await page.locator('#replay-label').textContent(), /^Event 0 of/);
+  await page.locator('#replay-position').fill(String(first + 1));
+  await page.locator('#replay-position').dispatchEvent('input');
+  assert.equal(await page.locator('#transcript article').count(), 1);
+});
+
+test('F4 replay scheduler holds a recovered ten-second barrier through pause and resume', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const match = (await events(page)).find(event => event.kind === 'match');
+  const rows = [
+    {...match, world: presentationFixture()},
+    {kind: 'phase_open', phase: 'broadcast'},
+    {kind: 'ready', phase: 'broadcast', role: 'PYRA', disposition: 'ready', elapsed_seconds: 1},
+    {kind: 'dialogue', phase: 'broadcast', role: 'PYRA', text: 'Released after the recorded barrier.'},
+    {kind: 'phase_closed', phase: 'broadcast', elapsed_seconds: 10},
+    {kind: 'state', world: presentationFixture(), wall_seconds: 11},
+  ].map((row, i) => ({...row, run_id: match.run_id, seq: i + 1, tick: 1, window: 1}));
+  await page.clock.install();
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles({name: 'mixed.jsonl', mimeType: 'application/x-ndjson',
+    buffer: Buffer.from(rows.map(row => JSON.stringify(row)).join('\n'))});
+  await page.locator('#replay-controls:visible').waitFor();
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await page.clock.runFor(5000);
+  await page.getByRole('button', {name: 'Pause recording'}).click();
+  await page.clock.runFor(9000);
+  assert.equal(await page.locator('#transcript article').count(), 0);
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await page.clock.runFor(4900);
+  assert.equal(await page.locator('#transcript article').count(), 0);
+  await page.clock.runFor(200);
+  assert.equal(await page.locator('#transcript article').count(), 1);
+});
+
+test('F1 replay pause preserves manual and reduced-motion speech preferences', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  for (const motion of ['manual', 'reduce']) {
+    const origin = await server(t, 'reactive');
+    const page = await pageFor(t, origin, {width: 1280, height: 850}, motion === 'reduce' ? 'reduce' : 'no-preference');
+    await page.clock.install();
+    await page.locator('.recording-picker summary').click();
+    await page.locator('#replay-file').setInputFiles(recording.file);
+    if (motion === 'manual') await page.getByRole('button', {name: 'Pause scrolling'}).click();
+    await page.getByRole('button', {name: 'Play recording'}).click();
+    const first = recording.rows.find(row => row.kind === 'dialogue');
+    await advanceReplayClock(page, Math.ceil(first.wall_seconds * 1000 + 300), motion + ' first released dialogue');
+    const speaking = page.locator('.bubble.speaking');
+    await speaking.waitFor();
+    const text = await speaking.textContent();
+    await page.getByRole('button', {name: 'Pause recording'}).click();
+    await advanceReplayClock(page, 9000, motion + ' paused recording');
+    await page.getByRole('button', {name: 'Play recording'}).click();
+    await advanceReplayClock(page, 9000, motion + ' resumed recording');
+    assert.equal(await page.locator('.bubble.speaking').textContent(), text, motion + ' speech preference must stay paused');
+    assert.equal(await page.getByRole('button', {name: 'Resume scrolling'}).count(), 1);
+  }
+});
+
+test('F3 in-memory accessibility receipts survive cursor rebuilding without session storage', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const fixture = await phaseFixture(page);
+  await page.evaluate(() => {
+    const get = Storage.prototype.getItem, set = Storage.prototype.setItem;
+    Storage.prototype.getItem = function(key) { if (key.startsWith('parallax-')) throw Error('disabled'); return get.call(this, key); };
+    Storage.prototype.setItem = function(key, value) { if (key.startsWith('parallax-')) throw Error('disabled'); return set.call(this, key, value); };
+    window.deliveryCount = 0;
+    const target = document.querySelector('#announcements');
+    new MutationObserver(() => { if (target.textContent) window.deliveryCount++; }).observe(target, {childList: true, subtree: true});
+  });
+  fixture.journal.push({kind: 'phase_open', window: 1, phase: 'broadcast'},
+    ...speechRoles.map(role => ({kind: 'dialogue', window: 1, phase: 'broadcast', role, text: role + ' public message.'})));
+  await page.clock.runFor(600);
+  assert.equal(await page.evaluate(() => window.deliveryCount), 1);
+  fixture.limit(1);
+  await page.clock.runFor(600);
+  fixture.limit(Infinity);
+  await page.clock.runFor(1000);
+  assert.equal(await page.evaluate(() => window.deliveryCount), 1);
+  assert.equal(await page.locator('#transcript article').count(), 3);
+});
+
+test('F6 switching room recordings resets world state and preserves an explicit camera choice', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const world = JSON.parse(runPython(['-c', 'import json; from parallax_relay.realtime import two_route; print(json.dumps(two_route.initial_world("right").snapshot()))']));
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 390, height: 850});
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.locator('#replay-position').fill(String(recording.rows.length));
+  await page.locator('#replay-position').dispatchEvent('input');
+  assert.equal(await page.locator('#result').isVisible(), true);
+  await page.locator('#stage-camera').selectOption('PYRA');
+  const rows = [
+    {...recording.rows[0], room: 'Two-route development room', room_version: 'two-route-physics-v1', mode: 'two-route'},
+    {...recording.rows[1], world},
+  ];
+  await page.locator('#replay-file').setInputFiles({name: 'two-route.jsonl', mimeType: 'application/x-ndjson',
+    buffer: Buffer.from(rows.map(row => JSON.stringify(row)).join('\n'))});
+  await page.locator('#replay-position').fill('2');
+  await page.locator('#replay-position').dispatchEvent('input');
+  assert.equal(await page.locator('#scene-heading').textContent(), 'Two-route development room');
+  assert.equal(await page.locator('#stage-camera').inputValue(), 'PYRA');
+  assert.equal(await page.locator('#result').isVisible(), false);
+  assert.equal(await page.locator('#transcript article').count(), 0);
+  assert.match(await page.locator('#bridge').textContent(), /Both retracted/);
+});
+
+test('F8 collision-aware cues fit actual rooms, viewports, cameras, text and motion settings', {timeout: 90000}, async t => {
+  const worlds = JSON.parse(runPython(['-c', 'import json; from parallax_relay.realtime import physics,two_route; print(json.dumps([physics.initial_world().snapshot(),two_route.initial_world("right").snapshot(),two_route.initial_world("right",room_version=two_route.RELAY_ROOM_VERSION).snapshot()]))']));
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 360, height: 850});
+  const {journal} = await phaseFixture(page);
+  journal.push({kind: 'phase_open', window: 1, phase: 'broadcast'});
+  await page.clock.runFor(300);
+  await page.locator('#speech-size').selectOption('largest');
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  for (const [room, world] of worlds.entries()) {
+    journal.push({kind: 'state', world});
+    await page.clock.runFor(300);
+    for (const width of [320, 360, 390, 1280]) {
+      await page.setViewportSize({width, height: 850});
+      for (const camera of ['room', 'SPECTRA', 'PYRA', 'FLUX']) {
+        await page.locator('#stage-camera').selectOption(camera);
+        await page.clock.runFor(150);
+        const overlaps = await page.evaluate(() => {
+          const visible = node => !node.hidden && node.getClientRects().length > 0;
+          const badges = [...document.querySelectorAll('.thought-badge')].filter(visible);
+          const sprites = [...document.querySelectorAll('.robot-art')].filter(visible);
+          const labels = [...document.querySelectorAll('.bubble')].filter(visible);
+          const hit = (a, b) => { const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
+            return x.left < y.right && x.right > y.left && x.top < y.bottom && x.bottom > y.top; };
+          return badges.some((badge, i) => [...sprites, ...labels, ...badges.slice(i + 1)].some(other => hit(badge, other)));
+        });
+        assert.equal(overlaps, false, `room ${room}, width ${width}, camera ${camera}`);
+        assert.match(await page.locator('#stage-thinking').textContent(), /SPECTRA.*PYRA.*FLUX/);
+      }
+    }
+    await page.locator('#stage-viewport').screenshot({path: join(output, `remediation-F8-room-${room}.png`)});
+  }
+  await page.emulateMedia({reducedMotion: 'reduce'});
+  await page.clock.runFor(300);
+  assert.match(await page.locator('#stage-thinking').textContent(), /SPECTRA.*PYRA.*FLUX/);
+  await page.locator('#stage-viewport').screenshot({path: join(output, 'remediation-F8-reduced.png')});
+});
+
+test('F1 every released recorded line plays once in order and the recording can replay at the end', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.clock.install();
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.evaluate(() => {
+    window.spoken = [];
+    let previous = '';
+    new MutationObserver(() => {
+      const bubble = document.querySelector('.bubble.speaking');
+      const line = bubble ? bubble.dataset.bubble + ':' + bubble.querySelector('.bubble-message').textContent : '';
+      if (line && line !== previous) window.spoken.push(line);
+      previous = line;
+    }).observe(document.querySelector('#bubbles'), {subtree: true, childList: true, attributes: true});
+  });
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await page.clock.runFor(180000);
+  const expected = recording.rows.filter(row => row.kind === 'dialogue').map(row => row.role + ':' + row.text);
+  assert.ok(expected.length >= 3);
+  assert.deepEqual(await page.evaluate(() => window.spoken), expected);
+  assert.equal(await page.locator('#result').isVisible(), true);
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  const first = recording.rows.find(row => row.kind === 'dialogue');
+  await page.clock.runFor(Math.ceil(first.wall_seconds * 1000 + 300));
+  assert.equal((await page.evaluate(() => window.spoken)).at(-1), expected[0]);
+});
+
+test('F5 stale manual readiness cannot seal a newer open slot', {timeout: 45000}, async t => {
+  const origin = await server(t, 'manual');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const {journal} = await phaseFixture(page);
+  journal.push({kind: 'phase_open', window: 1, phase: 'commit'},
+    {kind: 'manual_request', window: 1, role: 'PYRA', request_id: 'old'},
+    {kind: 'phase_closed', window: 1, phase: 'commit'},
+    {kind: 'phase_open', window: 2, phase: 'commit'},
+    {kind: 'manual_request', window: 2, role: 'PYRA', request_id: 'new'},
+    {kind: 'ready', window: 1, phase: 'commit', role: 'PYRA', disposition: 'fallback'});
+  await page.clock.runFor(500);
+  const submit = page.locator('[data-editor="PYRA"] [data-submit]');
+  assert.equal(await submit.isEnabled(), true);
+  assert.equal(await page.locator('[data-ready="PYRA"]').getAttribute('data-state'), 'pending');
+  journal.push({kind: 'ready', window: 2, phase: 'commit', role: 'PYRA', disposition: 'ready'});
+  await page.clock.runFor(500);
+  assert.equal(await submit.isDisabled(), true);
+  assert.match(await page.locator('[data-editor="PYRA"] [data-feedback]').textContent(), /sealed for window 2/);
+});
+
+test('F2 asynchronous replay rendering failure is contained and recoverable', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.clock.install();
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.evaluate(() => {
+    const append = Element.prototype.append;
+    Element.prototype.append = function(...nodes) {
+      if (this.id === 'transcript') { Element.prototype.append = append; throw Error('Injected asynchronous rendering failure'); }
+      return append.apply(this, nodes);
+    };
+  });
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  const first = recording.rows.find(row => row.kind === 'dialogue');
+  await page.clock.runFor(Math.ceil(first.wall_seconds * 1000 + 500));
+  await page.locator('#replay-feedback').filter({hasText: /could not be displayed/}).waitFor();
+  assert.match(await page.locator('#replay-label').textContent(), /^Event 0 of/);
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await page.clock.runFor(Math.ceil(first.wall_seconds * 1000 + 500));
+  assert.ok(await page.locator('#transcript article').count() > 0);
+});
+
+test('a successful stale live journal response cannot replace an open recording', {timeout: 45000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('#connection').filter({hasText: /^Connected$/}).waitFor();
+  const pending = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route('**/api/events?after=*', async route => {
+    pending.resolve();
+    await release.promise;
+    await route.fulfill({json: {run_id: 'another-run', cursor: 999, has_more: false, events: []}});
+  });
+  try {
+    await pending.promise;
+    await page.locator('.recording-picker summary').click();
+    await page.locator('#replay-file').setInputFiles(recording.file);
+    await page.locator('#replay-controls:visible').waitFor();
+    release.resolve();
+    await page.waitForTimeout(500);
+    assert.equal(await page.locator('#connection').textContent(), 'Recording');
+    assert.equal(await page.locator('#replay-controls').isVisible(), true);
+    assert.equal(await page.locator('#start').isDisabled(), true);
+  } finally { release.resolve(); }
+});
+
+test('pending successful and failed status replies cannot replace a recording', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  for (const valid of [true, false]) {
+    const origin = await server(t, 'reactive');
+    const page = await pageFor(t, origin, {width: 1280, height: 850});
+    const info = await page.evaluate(async () => (await (await fetch('/api/status')).json()));
+    const pending = Promise.withResolvers(), release = Promise.withResolvers();
+    await page.route('**/api/status', async route => {
+      pending.resolve();
+      await release.promise;
+      await route.fulfill({json: valid ? {...info, run_id: 'another-run'} : {token: ''}});
+    });
+    try {
+      await page.reload({waitUntil: 'domcontentloaded'});
+      await pending.promise;
+      await page.locator('.recording-picker summary').click();
+      await page.locator('#replay-file').setInputFiles(recording.file);
+      await page.locator('#replay-controls:visible').waitFor();
+      release.resolve();
+      await page.waitForTimeout(400);
+      assert.equal(await page.locator('#connection').textContent(), 'Recording');
+      assert.equal(await page.locator('#start').isDisabled(), true);
+    } finally { release.resolve(); }
+  }
+});
+
+test('F2 a rejected import leaves an active manual match usable', {timeout: 60000}, async t => {
+  const origin = await server(t, 'manual');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('#start:enabled').click();
+  const submit = page.locator('[data-editor="PYRA"] [data-submit]');
+  await submit.waitFor({state: 'visible', timeout: 25000});
+  await page.waitForFunction(() => !document.querySelector('[data-editor="PYRA"] [data-submit]').disabled, null, {timeout: 25000});
+  const controls = [];
+  page.on('request', request => { if (request.method() !== 'GET') controls.push(request.url()); });
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles({name: 'bad.jsonl', mimeType: 'application/x-ndjson', buffer: Buffer.from('{bad')});
+  await page.locator('#replay-feedback').filter({hasText: /invalid JSON/}).waitFor();
+  assert.equal(await submit.isEnabled(), true);
+  assert.equal(await page.locator('#replay-controls').isVisible(), false);
+  assert.deepEqual(controls, []);
+});
+
+test('F3 a new run may reuse public conversation sequence numbers', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const initial = await events(page);
+  const match = initial.find(event => event.kind === 'match');
+  let currentRun = match.run_id;
+  await page.route('**/api/status', async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json: {...await response.json(), run_id: currentRun}});
+  });
+  await page.route('**/api/events?after=*', route => {
+    const after = Number(new URL(route.request().url()).searchParams.get('after'));
+    const rows = [{...match}, {kind: 'phase_open', window: 1, phase: 'broadcast'},
+      ...speechRoles.map(role => ({kind: 'dialogue', window: 1, phase: 'broadcast', role, text: role + ' message.'}))]
+      .map((event, i) => ({...event, run_id: currentRun, seq: i + 1, tick: 0, window: event.window ?? 0}));
+    return route.fulfill({json: {run_id: currentRun, cursor: rows.length, has_more: false,
+      events: rows.filter(event => event.seq > after)}});
+  });
+  await page.addInitScript(() => {
+    addEventListener('DOMContentLoaded', () => {
+      const target = document.querySelector('#announcements');
+      new MutationObserver(() => {
+        if (target.textContent) sessionStorage.setItem('test-run-deliveries', String(Number(sessionStorage.getItem('test-run-deliveries') || 0) + 1));
+      }).observe(target, {childList: true, subtree: true});
+    });
+  });
+  await page.reload();
+  await page.waitForFunction(() => sessionStorage.getItem('test-run-deliveries') === '1');
+  currentRun = 'different-run';
+  await page.reload();
+  await page.waitForFunction(() => sessionStorage.getItem('test-run-deliveries') === '2');
+  assert.equal(await page.locator('#transcript article').count(), 3);
+});
+
+test('real ten-second offline wait records opening, middle, late, release and movement frames', {timeout: 45000}, async t => {
+  const origin = await server(t, 'two-route', '--viable-route', 'right', '--first-callout-delay', '10', '--phase-timeout', '20');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const snapshots = [];
+  const capture = async label => {
+    await page.locator('#stage-viewport').screenshot({path: join(output, `remediation-real-wait-${label}.png`)});
+    snapshots.push(await page.evaluate(label => ({label, tick: document.querySelector('#stage').dataset.tick,
+      phase: document.querySelector('#phase').textContent,
+      readiness: Object.fromEntries([...document.querySelectorAll('[data-ready]')].map(node => [node.dataset.ready, node.dataset.state])),
+      dialogueCount: document.querySelectorAll('#transcript article').length}), label));
+  };
+  await page.locator('#start:enabled').click();
+  await page.locator('[data-ready="SPECTRA"][data-state="ready"]').waitFor();
+  await page.locator('[data-ready="PYRA"][data-state="ready"]').waitFor();
+  const tick = await page.locator('#stage').getAttribute('data-tick');
+  await capture('opening');
+  await page.waitForTimeout(3500);
+  await capture('middle');
+  await page.waitForTimeout(3500);
+  await capture('late');
+  for (const sample of snapshots) {
+    assert.equal(sample.tick, tick);
+    assert.equal(sample.dialogueCount, 0);
+    assert.equal(sample.readiness.FLUX, 'pending');
+  }
+  await page.locator('#transcript article').first().waitFor({timeout: 15000});
+  await capture('release');
+  await page.waitForFunction(old => Number(document.querySelector('#stage').dataset.tick) > Number(old), tick, {timeout: 15000});
+  await capture('movement');
+  const rows = await events(page);
+  assert.ok(rows.some(event => event.kind === 'ready' && event.window === 1 && event.phase === 'broadcast' &&
+    event.role === 'FLUX' && event.elapsed_seconds >= 10));
+  await writeFile(join(output, 'remediation-real-wait-states.json'), JSON.stringify(snapshots, null, 2));
+});
+
+test('F3 paginated cursor reconstruction does not repeat a delivered conversation', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const info = await page.evaluate(async () => (await (await fetch('/api/status')).json()));
+  const rows = recording.rows.map(row => ({...row, run_id: info.run_id}));
+  const group = rows.filter(row => row.window === 1 && row.phase === 'broadcast' && row.kind === 'dialogue');
+  let through = group.at(-1).seq;
+  await page.route('**/api/events?after=*', route => {
+    const after = Number(new URL(route.request().url()).searchParams.get('after'));
+    const reset = after > through, start = reset ? 0 : after;
+    const events = rows.filter(row => row.seq > start && row.seq <= through).slice(0, 3);
+    const cursor = events.at(-1)?.seq ?? start;
+    return route.fulfill({json: {run_id: info.run_id, cursor, reset, has_more: cursor < through, events}});
+  });
+  await page.addInitScript(() => addEventListener('DOMContentLoaded', () => {
+    window.paginatedDeliveries = 0;
+    const target = document.querySelector('#announcements');
+    new MutationObserver(() => { if (target.textContent) window.paginatedDeliveries++; }).observe(target, {childList: true, subtree: true});
+  }));
+  await page.reload();
+  await page.waitForFunction(() => window.paginatedDeliveries === 1);
+  through = group[0].seq - 1;
+  await page.locator('#journal-seq').filter({hasText: String(through)}).waitFor();
+  through = group.at(-1).seq;
+  await page.locator('#transcript article').last().waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('#transcript article').length === 3);
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => window.paginatedDeliveries), 1);
+  assert.equal(await page.locator('#transcript article').count(), 3);
+});
+
+test('F8 pending-role cues remain legible in native and fallback fullscreen', {timeout: 60000}, async t => {
+  for (const fallback of [false, true]) {
+    const origin = await server(t, 'reactive');
+    const page = await pageFor(t, origin, {width: 360, height: 800});
+    const {journal} = await phaseFixture(page);
+    journal.push({kind: 'phase_open', window: 1, phase: 'broadcast'});
+    await page.clock.runFor(300);
+    if (fallback) await page.evaluate(() => { document.querySelector('#stage-shell').requestFullscreen = undefined; });
+    await page.locator('#stage-fullscreen').click();
+    await page.waitForFunction(expected => document.querySelector('#stage-shell').dataset.presentation === expected,
+      fallback ? 'game-only' : 'native');
+    await page.clock.runFor(300);
+    const overlaps = await page.evaluate(() => {
+      const visible = node => !node.hidden && node.getClientRects().length > 0;
+      const badges = [...document.querySelectorAll('.thought-badge')].filter(visible);
+      const obstacles = [...document.querySelectorAll('.robot-art, .bubble')].filter(visible);
+      const hit = (a, b) => { const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
+        return x.left < y.right && x.right > y.left && x.top < y.bottom && x.bottom > y.top; };
+      return badges.some((badge, i) => [...obstacles, ...badges.slice(i + 1)].some(other => hit(badge, other)));
+    });
+    assert.equal(overlaps, false);
+    assert.match(await page.locator('#stage-thinking').textContent(), /SPECTRA.*PYRA.*FLUX/);
+    await page.screenshot({path: join(output, fallback ? 'remediation-fullscreen-fallback.png' : 'remediation-fullscreen-native.png')});
+  }
+});
+
+test('F3 every new conversation accumulated during reconnect is announced once', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const info = await page.evaluate(async () => (await (await fetch('/api/status')).json()));
+  const rows = recording.rows.map(row => ({...row, run_id: info.run_id}));
+  const groups = [1, 2, 3].map(window => rows.filter(row => row.window === window && row.phase === 'broadcast' && row.kind === 'dialogue'));
+  assert.ok(groups.every(group => group.length === 3));
+  let through = groups[0].at(-1).seq, unavailable = false;
+  await page.route('**/api/events?after=*', route => {
+    if (unavailable) return route.fulfill({json: {}});
+    const after = Number(new URL(route.request().url()).searchParams.get('after'));
+    return route.fulfill({json: {run_id: info.run_id, cursor: through, has_more: false,
+      events: rows.filter(row => row.seq > after && row.seq <= through)}});
+  });
+  await page.addInitScript(() => addEventListener('DOMContentLoaded', () => {
+    window.reconnectDeliveries = [];
+    const target = document.querySelector('#announcements');
+    new MutationObserver(() => { if (target.textContent) window.reconnectDeliveries.push(target.textContent); })
+      .observe(target, {childList: true, subtree: true});
+  }));
+  await page.reload();
+  await page.waitForFunction(() => window.reconnectDeliveries.length === 1);
+  unavailable = true;
+  await page.locator('#connection').filter({hasText: /Reconnecting/}).waitFor();
+  through = groups[2].at(-1).seq;
+  unavailable = false;
+  await page.locator('#journal-seq').filter({hasText: String(through)}).waitFor({timeout: 15000});
+  await page.waitForTimeout(1600);
+  const deliveries = await page.evaluate(() => window.reconnectDeliveries);
+  assert.equal(deliveries.length, 3);
+  assert.ok(deliveries[0].includes('Window 1') && deliveries[1].includes('Window 2') && deliveries[2].includes('Window 3'));
+});
+
+test('F3 first attachment and same-tab refresh do not announce old history', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const info = await page.evaluate(async () => (await (await fetch('/api/status')).json()));
+  const rows = recording.rows.map(row => ({...row, run_id: info.run_id}));
+  const latest = rows.filter(row => row.window === 3 && row.phase === 'broadcast' && row.kind === 'dialogue');
+  const through = latest.at(-1).seq;
+  await page.route('**/api/status', route => route.fulfill({json: {...info, status: 'running'}}));
+  await page.route('**/api/events?after=*', route => {
+    const after = Number(new URL(route.request().url()).searchParams.get('after'));
+    return route.fulfill({json: {run_id: info.run_id, cursor: through, has_more: false,
+      events: rows.filter(row => row.seq > after && row.seq <= through)}});
+  });
+  await page.evaluate(() => {
+    for (const key of ['parallax-announcement-receipts', 'parallax-announcement-baseline', 'parallax-speech-receipt']) sessionStorage.removeItem(key);
+  });
+  await page.addInitScript(() => addEventListener('DOMContentLoaded', () => {
+    const target = document.querySelector('#announcements');
+    new MutationObserver(() => {
+      if (target.textContent) {
+        const old = JSON.parse(sessionStorage.getItem('test-history-deliveries') || '[]');
+        old.push(target.textContent);
+        sessionStorage.setItem('test-history-deliveries', JSON.stringify(old));
+      }
+    }).observe(target, {childList: true, subtree: true});
+  }));
+  await page.reload();
+  await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('test-history-deliveries') || '[]').length === 1);
+  assert.match((await page.evaluate(() => JSON.parse(sessionStorage.getItem('test-history-deliveries'))))[0], /Window 3/);
+  await page.reload();
+  await page.locator('#transcript article').last().waitFor();
+  await page.waitForTimeout(1000);
+  assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('test-history-deliveries')).length), 1);
+});
+
+test('F2 genuine baseline, two-route and discussion journals load and reconstruct their final worlds', {timeout: 90000}, async t => {
+  const directory = await mkdtemp(join(output, 'compatibility-recordings-'));
+  const fixtures = [
+    {path: join(directory, 'baseline'), args: ['--offline', 'baseline']},
+    {path: join(directory, 'two-route'), args: ['--offline', 'two-route']},
+    {path: join(directory, 'discussion'), args: ['--offline', 'reactive', '--adaptive', '--discussion', 'every']},
+  ];
+  for (const fixture of fixtures) {
+    runPython(['-m', 'parallax_relay.realtime', ...fixture.args, '--out', fixture.path]);
+    fixture.file = join(fixture.path, 'events.jsonl');
+    fixture.rows = (await readFile(fixture.file, 'utf8')).trim().split('\n').map(JSON.parse);
+    assert.ok(fixture.rows.some(row => row.kind === 'result' && row.world));
+  }
+  assert.ok(fixtures[2].rows.some(row => row.kind === 'votes'));
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('.recording-picker summary').click();
+  for (const fixture of fixtures) {
+    await page.locator('#replay-file').setInputFiles(fixture.file);
+    await page.locator('#replay-feedback').filter({hasText: /Loaded public events/}).waitFor();
+    await page.locator('#replay-position').fill(String(fixture.rows.length));
+    await page.locator('#replay-position').dispatchEvent('input');
+    const result = fixture.rows.find(row => row.kind === 'result');
+    assert.equal(await page.locator('#stage').getAttribute('data-tick'), String(result.world.tick));
+    assert.equal(await page.locator('#result').isVisible(), true);
+  }
+});
+
+test('F4 fractional recorded milliseconds do not strand the replay scheduler', {timeout: 20000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const match = (await events(page)).find(row => row.kind === 'match');
+  const rows = [
+    {...match, world: presentationFixture(), wall_seconds: 0},
+    {kind: 'phase_open', phase: 'broadcast', wall_seconds: 0},
+    {kind: 'ready', phase: 'broadcast', role: 'PYRA', disposition: 'ready', wall_seconds: .0001},
+    {kind: 'phase_closed', phase: 'broadcast', wall_seconds: .0002},
+    {kind: 'state', world: presentationFixture(), wall_seconds: 1},
+  ].map((row, i) => ({...row, run_id: match.run_id, seq: i + 1, tick: 1, window: 1}));
+  await page.clock.install();
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles({name: 'fractional.jsonl', mimeType: 'application/x-ndjson',
+    buffer: Buffer.from(rows.map(row => JSON.stringify(row)).join('\n'))});
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await Promise.race([page.clock.runFor(10), new Promise((_, reject) => setTimeout(() => reject(Error('Replay timer failed to advance')), 3000))]);
+  assert.equal(await page.locator('[data-ready="PYRA"]').getAttribute('data-state'), 'ready');
+});
+
+test('F2 a paginated live poll does not spin timers after switching to a recording', {timeout: 30000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const info = await page.evaluate(async () => (await (await fetch('/api/status')).json()));
+  const match = (await events(page)).find(row => row.kind === 'match');
+  const pending = Promise.withResolvers(), release = Promise.withResolvers();
+  let calls = 0;
+  await page.route('**/api/events?after=*', async route => {
+    if (calls++ === 0) return route.fulfill({json: {run_id: info.run_id, cursor: match.seq,
+      has_more: true, events: [match]}});
+    pending.resolve();
+    await release.promise;
+    return route.fulfill({json: {run_id: info.run_id, cursor: match.seq, has_more: false, events: []}});
+  });
+  try {
+    await page.reload();
+    await pending.promise;
+    await page.locator('.recording-picker summary').click();
+    await page.locator('#replay-file').setInputFiles({name: 'match.jsonl', mimeType: 'application/x-ndjson',
+      buffer: Buffer.from(JSON.stringify(match) + '\n')});
+    await page.locator('#replay-controls:visible').waitFor();
+    await page.evaluate(() => {
+      window.zeroDelayTimers = 0;
+      const original = window.setTimeout;
+      window.setTimeout = function(fn, delay, ...args) {
+        if (delay === 0) window.zeroDelayTimers++;
+        return original(fn, delay, ...args);
+      };
+    });
+    release.resolve();
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.zeroDelayTimers), 0);
+  } finally { release.resolve(); }
+});
+
+test('R2 and R6 rejected imports leave the previous recording usable', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.locator('#replay-position').fill('12');
+  await page.locator('#replay-position').dispatchEvent('input');
+  const saved = await page.locator('#replay-label').textContent();
+  const transcript = await page.locator('#transcript article').count();
+  const prefix = recording.rows.slice(0, 2);
+  const event = (plan, mode = 'reactive') => [{...prefix[0], mode}, prefix[1],
+    {kind: 'window_started', run_id: prefix[0].run_id, seq: 3, tick: 0, window: 1, plans: {PYRA: [plan]}}];
+  const actions = [{kind: 'RUN'}, {kind: 'RUN', direction: 0, ticks: 1},
+    {kind: 'RUN', direction: 1, ticks: 0}, {kind: 'RUN', direction: 1, ticks: 2, jump_at: 2},
+    {kind: 'MOVE', direction: -1}, {kind: 'TELEPORT'}, null];
+  const cases = actions.map(action => event(action, action?.kind === 'MOVE' ? 'baseline' : 'reactive'));
+  cases.push([{...prefix[0], sources: {PYRA: {source: {toString: null}}}}, prefix[1]]);
+  const side = {bank: [-1280, -256, 0], deck: [-51200, 51200], motor: -100, shard: -500, exit: -1000};
+  const world = {...prefix[1].world, two_route: {island: [0, 256, 0], routes: {
+    left: side, right: {...side, bank: [256, 1280, 0]},
+  }}};
+  cases.push([prefix[0], {...prefix[1], world}]);
+  cases.push([prefix[0], prefix[1], {...prefix[1], seq: 3, tick: 8 * 24 * 60 * 60 * 60}]);
+  for (const [index, rows] of cases.entries()) {
+    await page.locator('#replay-file').setInputFiles({name: `rejected-${index}.jsonl`, mimeType: 'application/x-ndjson',
+      buffer: Buffer.from(rows.map(JSON.stringify).join('\n'))});
+    await page.waitForFunction(() => !document.querySelector('#replay-file').value);
+    assert.match(await page.locator('#replay-feedback').textContent(), /line \d+|duration/i, `Rejection ${index}`);
+    assert.equal(await page.locator('#replay-label').textContent(), saved);
+    assert.equal(await page.locator('#transcript article').count(), transcript);
+    assert.equal(await page.locator('#connection').textContent(), 'Recording');
+  }
+  await page.locator('#replay-position').fill(String(recording.rows.length));
+  await page.locator('#replay-position').dispatchEvent('input');
+  assert.equal(await page.locator('#result').isVisible(), true);
+  await writeFile(join(output, 'r2-r6-rejections.json'), JSON.stringify({rejectedCases: cases.length,
+    previousTranscriptEntries: transcript, previousRecordingFinishedAfterRejections: true}, null, 2));
+});
+
+test('R1 seeking within a real conversation announces only later lines', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const group = recording.rows.filter(row => row.window === 1 && row.phase === 'broadcast' && row.kind === 'dialogue');
+  assert.equal(group.length, 3);
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.clock.install();
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.evaluate(() => {
+    window.rereviewAnnouncements = []; window.rereviewVisual = [];
+    const target = document.querySelector('#announcements');
+    new MutationObserver(() => { if (target.textContent) window.rereviewAnnouncements.push(target.textContent); })
+      .observe(target, {childList: true, subtree: true});
+    new MutationObserver(() => {
+      const text = document.querySelector('.bubble.speaking .bubble-message')?.textContent;
+      if (text && window.rereviewVisual.at(-1) !== text) window.rereviewVisual.push(text);
+    }).observe(document.querySelector('#bubbles'), {attributes: true, attributeFilter: ['class'], subtree: true});
+  });
+  const observations = [];
+  for (const position of [10, 11, 12, 13]) {
+    await page.locator('#replay-position').fill(String(position));
+    await page.locator('#replay-position').dispatchEvent('input');
+    await page.evaluate(() => { window.rereviewAnnouncements = []; window.rereviewVisual = []; });
+    await page.getByRole('button', {name: 'Play recording'}).click();
+    await advanceReplayClock(page, 200, 'resume after seek');
+    const announcements = await page.evaluate(() => window.rereviewAnnouncements.join('\n'));
+    assert.equal(await page.locator('#transcript article').count(), 3);
+    for (const line of group) {
+      const count = announcements.split(line.text).length - 1;
+      assert.equal(count, line.seq > position ? 1 : 0, `Dialogue event ${line.seq} after seek ${position}`);
+    }
+    const bubble = page.locator('.bubble.speaking');
+    const speaker = await bubble.count() ? await bubble.getAttribute('data-bubble') : null;
+    assert.equal(speaker, group.find(line => line.seq > position)?.role ?? null);
+    const expected = group.filter(line => line.seq > position).map(line => line.seq);
+    for (let index = 1; index < expected.length; index++) await page.clock.fastForward(12000);
+    const seen = await page.evaluate(() => window.rereviewVisual);
+    const visual = seen.map(text => group.find(line => line.text === text)?.seq).filter(Boolean);
+    assert.deepEqual(visual, expected, 'New visual lines appear once in journal order');
+    observations.push({position, transcriptEntries: 3, announcedSequences: expected, visualSequences: visual});
+  }
+  await writeFile(join(output, 'r1-seek-observations.json'), JSON.stringify(observations, null, 2));
+});
+
+test('R4 replay pause holds queued DOM announcements and seek discards them', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const rows = recording.rows.map(row => ({...row, wall_seconds: row.seq <= 50 ? row.seq / 1000 : 20}));
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.clock.install();
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles({name: 'compressed-public.jsonl', mimeType: 'application/x-ndjson',
+    buffer: Buffer.from(rows.map(JSON.stringify).join('\n'))});
+  await page.evaluate(() => {
+    window.rereviewAnnouncements = [];
+    const target = document.querySelector('#announcements');
+    new MutationObserver(() => { if (target.textContent) window.rereviewAnnouncements.push(target.textContent); })
+      .observe(target, {childList: true, subtree: true});
+  });
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await advanceReplayClock(page, 250, 'queue two public conversations');
+  assert.equal(await page.locator('#transcript article').count(), 6);
+  assert.equal(await page.evaluate(() => window.rereviewAnnouncements.length), 1, 'Second announcement is pending');
+  await page.getByRole('button', {name: 'Pause recording'}).click();
+  const before = await page.locator('#replay-label').textContent();
+  await advanceReplayClock(page, 1200, 'paused announcement queue');
+  assert.equal(await page.locator('#replay-label').textContent(), before);
+  assert.equal(await page.evaluate(() => window.rereviewAnnouncements.length), 1, 'No new DOM publication while paused');
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await advanceReplayClock(page, 800, 'resume announcements');
+  assert.equal(await page.evaluate(() => window.rereviewAnnouncements.length), 2);
+  const titles = await page.evaluate(() => window.rereviewAnnouncements.map(text => text.match(/Window \d+/)?.[0]));
+  assert.deepEqual(titles, ['Window 1', 'Window 2']);
+  await page.locator('#replay-position').fill('0');
+  await page.locator('#replay-position').dispatchEvent('input');
+  await page.evaluate(() => { window.rereviewAnnouncements = []; });
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await advanceReplayClock(page, 250, 'queue before seek');
+  await page.getByRole('button', {name: 'Pause recording'}).click();
+  await page.locator('#replay-position').fill('13');
+  await page.locator('#replay-position').dispatchEvent('input');
+  await page.evaluate(() => { window.rereviewAnnouncements = []; });
+  await advanceReplayClock(page, 1200, 'seek clears old announcement queue');
+  assert.equal(await page.evaluate(() => window.rereviewAnnouncements.length), 0);
+  const complete = rows.slice(0, 50);
+  await page.locator('#replay-file').setInputFiles({name: 'complete-public.jsonl', mimeType: 'application/x-ndjson',
+    buffer: Buffer.from(complete.map(JSON.stringify).join('\n'))});
+  await page.evaluate(() => { window.rereviewAnnouncements = []; });
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await advanceReplayClock(page, 250, 'natural recording end');
+  assert.equal(await page.getByRole('button', {name: 'Play recording'}).isVisible(), true);
+  assert.equal(await page.evaluate(() => window.rereviewAnnouncements.length), 1);
+  await advanceReplayClock(page, 800, 'announcements after natural end');
+  assert.equal(await page.evaluate(() => window.rereviewAnnouncements.length), 2);
+  await writeFile(join(output, 'r4-pause-observations.json'), JSON.stringify({
+    queuedBeforePause: 1, newPublicationsWhilePaused: 0, afterResume: 2,
+    oldQueueAfterSeek: 0, deliveredAfterNaturalEnd: 2,
+  }, null, 2));
+});
+
+test('R5 stale readiness and closure do not alter the real window-two display', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const info = await page.evaluate(async () => (await (await fetch('/api/status')).json()));
+  const rows = recording.rows.slice(0, 43).map(row => ({...row, run_id: info.run_id}));
+  await page.route('**/api/events?after=*', route => {
+    const after = Number(new URL(route.request().url()).searchParams.get('after'));
+    return route.fulfill({json: {run_id: info.run_id, cursor: rows.length, has_more: false,
+      events: rows.filter(row => row.seq > after)}});
+  });
+  await page.reload();
+  await page.locator('#journal-seq').filter({hasText: /^43$/}).waitFor();
+  const snapshot = () => page.evaluate(() => ({tick: document.querySelector('#tick').textContent,
+    stage: document.querySelector('#stage').dataset.tick, phase: document.querySelector('#phase').textContent,
+    readiness: document.querySelector('#stage-readiness').textContent,
+    announcement: document.querySelector('#announcements').textContent,
+    manualHidden: document.querySelector('#manual').hidden}));
+  const before = await snapshot();
+  assert.equal(before.tick, '50'); assert.equal(before.stage, '50');
+  for (const kind of ['ready', 'phase_closed']) {
+    rows.push({run_id: info.run_id, seq: rows.length + 1, kind, window: 1, tick: 0, phase: 'broadcast',
+      ...(kind === 'ready' ? {role: 'FLUX', disposition: 'fallback'} : {})});
+    await page.locator('#journal-seq').filter({hasText: new RegExp('^' + rows.length + '$')}).waitFor();
+    assert.deepEqual(await snapshot(), before, `Rejected stale ${kind} must not change presentation`);
+  }
+  rows.push({...recording.rows[43], run_id: info.run_id, seq: rows.length + 1});
+  await page.locator('#journal-seq').filter({hasText: new RegExp('^' + rows.length + '$')}).waitFor();
+  assert.equal(await page.locator('[data-ready="SPECTRA"]').getAttribute('data-state'), 'ready');
+  const nextState = recording.rows.findIndex(row => row.kind === 'state' && row.tick > 50);
+  for (const event of recording.rows.slice(44, nextState + 1)) {
+    rows.push({...event, run_id: info.run_id, seq: rows.length + 1});
+  }
+  await page.locator('#journal-seq').filter({hasText: new RegExp('^' + rows.length + '$')}).waitFor();
+  assert.equal(await page.locator('#tick').textContent(), String(recording.rows[nextState].tick));
+  assert.equal(await page.locator('#stage').getAttribute('data-tick'), String(recording.rows[nextState].world.tick));
+  await writeFile(join(output, 'r5-stale-observations.json'), JSON.stringify({
+    dashboardTickBeforeAndAfterStale: before.tick, stageTickBeforeAndAfterStale: before.stage,
+    staleKinds: ['ready', 'phase_closed'], nextValidTick: recording.rows[nextState].tick,
+  }, null, 2));
+});
+
+test('R3 403 reacquisition binds visual and DOM speech receipts to the new run', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850}, 'no-preference', {}, {allowJournal403: true});
+  const info = await page.evaluate(async () => (await (await fetch('/api/status')).json()));
+  const group = recording.rows.filter(row => row.window === 1 && row.phase === 'broadcast' && row.kind === 'dialogue');
+  let currentRun = 'rereview-run-a', through = group.at(-1).seq, rejectNext = false, rejected = 0, reacquired = 0;
+  await page.route('**/api/status', route => { reacquired++; return route.fulfill({json: {...info, run_id: currentRun, status: 'running'}}); });
+  await page.route('**/api/events?after=*', route => {
+    if (rejectNext) { rejectNext = false; rejected++; return route.fulfill({status: 403, body: ''}); }
+    const after = Number(new URL(route.request().url()).searchParams.get('after'));
+    const reset = after > through;
+    return route.fulfill({json: {run_id: currentRun, cursor: through, reset, has_more: false,
+      events: recording.rows.filter(row => row.seq <= through && (reset || row.seq > after)).map(row => ({...row, run_id: currentRun}))}});
+  });
+  await page.addInitScript(() => addEventListener('DOMContentLoaded', () => {
+    window.rereviewNonce = Math.random(); window.rereviewAnnouncements = []; window.rereviewVisual = [];
+    const target = document.querySelector('#announcements');
+    new MutationObserver(() => { if (target.textContent) window.rereviewAnnouncements.push(target.textContent); })
+      .observe(target, {childList: true, subtree: true});
+    const speaker = document.querySelector('#match-speaker');
+    new MutationObserver(() => {
+      if (['SPECTRA', 'PYRA', 'FLUX'].includes(speaker.textContent)) {
+        window.rereviewVisual.push({run: document.querySelector('#run-id').textContent, role: speaker.textContent});
+      }
+    }).observe(speaker, {childList: true, subtree: true});
+  }));
+  await page.reload();
+  await page.waitForFunction(() => window.rereviewAnnouncements.length === 1);
+  await page.locator('.bubble.speaking').waitFor();
+  const nonce = await page.evaluate(() => window.rereviewNonce);
+  through = group[0].seq - 1;
+  await page.locator('#journal-seq').filter({hasText: new RegExp('^' + through + '$')}).waitFor();
+  through = group.at(-1).seq;
+  await page.locator('#journal-seq').filter({hasText: new RegExp('^' + through + '$')}).waitFor();
+  assert.equal(await page.evaluate(() => window.rereviewAnnouncements.length), 1);
+  rejectNext = true; currentRun = 'rereview-run-b';
+  await page.waitForFunction(() => document.querySelector('#run-id').textContent.includes('rereview-run-b'));
+  await page.waitForFunction(() => window.rereviewAnnouncements.length === 2);
+  assert.equal(await page.evaluate(() => window.rereviewNonce), nonce, 'No document reload');
+  assert.equal(rejected, 1); assert.ok(reacquired >= 2);
+  assert.equal(await page.locator('#transcript article').count(), 3);
+  assert.equal(await page.locator('.bubble.speaking').getAttribute('data-bubble'), group[0].role);
+  await page.waitForFunction(() => window.rereviewVisual.filter(item => item.run.includes('rereview-run-b')).length === 3,
+    null, {timeout: 35000});
+  await page.waitForFunction(() => document.querySelector('#match-speaker').textContent === 'No one speaking', null, {timeout: 15000});
+  const visual = await page.evaluate(() => window.rereviewVisual.filter(item => item.run.includes('rereview-run-b')).map(item => item.role));
+  assert.deepEqual(visual, group.map(line => line.role));
+  assert.equal(await page.evaluate(() => window.rereviewAnnouncements.length), 2);
+  await writeFile(join(output, 'r3-reacquisition-observations.json'), JSON.stringify({
+    forbiddenResponses: rejected, statusRequests: reacquired, reloaded: false,
+    newRunVisualRoles: visual, totalDomAnnouncements: 2, transcriptEntries: 3,
+  }, null, 2));
+});
+
+let followupTwoRoute;
+async function genuineTwoRouteRecording() {
+  if (!followupTwoRoute) followupTwoRoute = (async () => {
+    let file = process.env.PARALLAX_TEST_TWO_ROUTE_RECORDING;
+    if (!file) {
+      const directory = await mkdtemp(join(output, 'followup-two-route-'));
+      const path = join(directory, 'match');
+      runPython(['-m', 'parallax_relay.realtime', '--offline', 'two-route', '--viable-route', 'right', '--out', path]);
+      file = join(path, 'events.jsonl');
+    }
+    return {file, rows: (await readFile(file, 'utf8')).trim().split('\n').map(JSON.parse)};
+  })();
+  return followupTwoRoute;
+}
+
+test('Follow-up 1 reconnect announces a conversation completed after attachment', {timeout: 60000}, async t => {
+  const recording = await genuineTwoRouteRecording();
+  const group = recording.rows.filter(row => row.window === 1 && row.phase === 'broadcast' && row.kind === 'dialogue');
+  const close = recording.rows.find(row => row.window === 1 && row.phase === 'broadcast' && row.kind === 'phase_closed');
+  const later = recording.rows.filter(row => row.window === 2 && row.phase === 'broadcast' && row.kind === 'dialogue');
+  const laterClose = recording.rows.find(row => row.window === 2 && row.phase === 'broadcast' && row.kind === 'phase_closed');
+  assert.equal(group.length, 2); assert.ok(close && later.length && laterClose);
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  const info = await page.evaluate(async () => (await (await fetch('/api/status')).json()));
+  let through = group.at(-1).seq, unavailable = false;
+  await page.route('**/api/status', route => route.fulfill({json: {...info, status: 'running'}}));
+  await page.route('**/api/events?after=*', route => {
+    if (unavailable) return route.fulfill({json: {}});
+    const after = Number(new URL(route.request().url()).searchParams.get('after'));
+    const reset = after > through;
+    return route.fulfill({json: {run_id: info.run_id, cursor: through, reset, has_more: false,
+      events: recording.rows.filter(row => row.seq <= through && (reset || row.seq > after))
+        .map(row => ({...row, run_id: info.run_id}))}});
+  });
+  await page.evaluate(() => {
+    for (const key of ['parallax-announcement-receipts', 'parallax-announcement-baseline', 'parallax-speech-receipt']) sessionStorage.removeItem(key);
+  });
+  await page.addInitScript(() => addEventListener('DOMContentLoaded', () => {
+    window.followupAnnouncements = []; window.followupVisual = [];
+    const live = document.querySelector('#announcements');
+    new MutationObserver(() => { if (live.textContent) window.followupAnnouncements.push(live.textContent); })
+      .observe(live, {childList: true, subtree: true});
+    new MutationObserver(() => {
+      const line = document.querySelector('.bubble.speaking .bubble-message')?.textContent;
+      if (line && window.followupVisual.at(-1) !== line) window.followupVisual.push(line);
+    }).observe(document.querySelector('#bubbles'), {attributes: true, attributeFilter: ['class'], subtree: true});
+  }));
+  await page.reload();
+  await page.locator('#journal-seq').filter({hasText: new RegExp('^' + through + '$')}).waitFor();
+  assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('parallax-announcement-baseline')).seq), through);
+  assert.equal(await page.locator('#transcript article').count(), 2);
+  assert.equal(await page.evaluate(() => window.followupAnnouncements.length), 0);
+  unavailable = true;
+  await page.locator('#connection').filter({hasText: /Reconnecting/}).waitFor();
+  through = close.seq; unavailable = false;
+  await page.locator('#journal-seq').filter({hasText: new RegExp('^' + through + '$')}).waitFor();
+  await page.waitForFunction(() => window.followupAnnouncements.length === 1);
+  const announcement = await page.evaluate(() => window.followupAnnouncements[0]);
+  assert.ok(group.every(line => announcement.includes(line.text)));
+  assert.ok(announcement.indexOf(group[0].text) < announcement.indexOf(group[1].text));
+  assert.equal(await page.locator('#transcript article').count(), 2);
+  through = group[0].seq - 1;
+  await page.locator('#journal-seq').filter({hasText: new RegExp('^' + through + '$')}).waitFor();
+  const visualBefore = await page.evaluate(() => window.followupVisual.length);
+  through = close.seq;
+  await page.locator('#journal-seq').filter({hasText: new RegExp('^' + through + '$')}).waitFor();
+  await page.waitForTimeout(700);
+  assert.equal(await page.evaluate(() => window.followupAnnouncements.length), 1);
+  assert.equal(await page.evaluate(() => window.followupVisual.length), visualBefore);
+  assert.equal(await page.locator('.bubble.speaking').count(), 0);
+  through = laterClose.seq;
+  await page.locator('#journal-seq').filter({hasText: new RegExp('^' + through + '$')}).waitFor();
+  await page.waitForFunction(() => window.followupAnnouncements.length === 2);
+  assert.ok((await page.evaluate(() => window.followupAnnouncements[1])).includes(later[0].text));
+  await writeFile(join(output, 'followup-reconnect.json'), JSON.stringify({
+    firstDialogueSequences: group.map(row => row.seq), closureSequence: close.seq,
+    initialTranscriptEntries: 2, initialAnnouncements: 0, afterReconnect: 1,
+    afterSameRunRebuild: 1, duplicateVisualAfterRebuild: 0,
+    laterDialogueSequences: later.map(row => row.seq), laterClosureSequence: laterClose.seq,
+    afterLaterConversation: 2,
+  }, null, 2));
+});
+
+test('Follow-up 2 latest recording selection wins against earlier reads', {timeout: 60000}, async t => {
+  const raised = await genuinePublicRecording(), twoRoute = await genuineTwoRouteRecording();
+  const raisedBytes = await readFile(raised.file), twoRouteBytes = await readFile(twoRoute.file);
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('.recording-picker summary').click();
+  await page.evaluate(() => {
+    const read = File.prototype.text;
+    const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    window.followupInputClears = [];
+    Object.defineProperty(HTMLInputElement.prototype, 'value', {...value, set(next) {
+      if (this.id === 'replay-file') window.followupInputClears.push(next);
+      return value.set.call(this, next);
+    }});
+    File.prototype.text = function() {
+      if (!this.name.startsWith('older-')) return read.call(this);
+      const file = this;
+      return new Promise((resolve, reject) => {
+        window.followupRead = {
+          resolve: () => read.call(file).then(resolve, reject),
+          reject: () => reject(Error('Older read failed')),
+        };
+      });
+    };
+  });
+  const observations = [];
+  for (const outcome of ['resolve', 'reject']) {
+    await page.evaluate(() => { window.followupRead = null; });
+    await page.locator('#replay-file').setInputFiles({name: 'older-raised.jsonl', mimeType: 'application/x-ndjson', buffer: raisedBytes});
+    await page.waitForFunction(() => window.followupRead !== null);
+    await page.locator('#replay-file').setInputFiles({name: 'newer-two-route.jsonl', mimeType: 'application/x-ndjson', buffer: twoRouteBytes});
+    await page.locator('#replay-feedback').filter({hasText: /Loaded public events/}).waitFor();
+    await page.locator('#replay-label').filter({hasText: new RegExp('^Event 1 of ' + twoRoute.rows.length + '$')}).waitFor();
+    if (outcome === 'reject') {
+      await page.locator('#replay-position').fill('12');
+      await page.locator('#replay-position').dispatchEvent('input');
+    }
+    const sample = () => page.evaluate(() => ({run: document.querySelector('#run-id').textContent,
+      room: document.querySelector('#scene-heading').textContent, position: document.querySelector('#replay-label').textContent,
+      feedback: document.querySelector('#replay-feedback').textContent, input: document.querySelector('#replay-file').value,
+      clears: window.followupInputClears.length}));
+    const before = await sample();
+    assert.equal(before.run, 'Run ' + twoRoute.rows[0].run_id);
+    await page.evaluate(outcome => window.followupRead[outcome](), outcome);
+    await page.waitForTimeout(400);
+    const after = await sample();
+    assert.deepEqual(after, before, 'Stale read must not change the current selection or viewer');
+    observations.push({outcome, before: {run: before.run, room: before.room, position: before.position, clears: before.clears},
+      after: {run: after.run, room: after.room, position: after.position, clears: after.clears}});
+  }
+  assert.equal(await page.locator('#transcript article').count(), 2, 'Retained recording remains seekable');
+  await writeFile(join(output, 'followup-file-selection.json'), JSON.stringify(observations, null, 2));
+});
+
+test('Follow-up 3 natural EOF announces only newly encountered released dialogue', {timeout: 60000}, async t => {
+  const recording = await genuineTwoRouteRecording();
+  const group = recording.rows.filter(row => row.window === 1 && row.phase === 'broadcast' && row.kind === 'dialogue');
+  const close = recording.rows.find(row => row.window === 1 && row.phase === 'broadcast' && row.kind === 'phase_closed');
+  assert.equal(group.length, 2); assert.ok(close);
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.clock.install();
+  await page.locator('.recording-picker summary').click();
+  await page.evaluate(() => {
+    window.followupAnnouncements = [];
+    const live = document.querySelector('#announcements');
+    new MutationObserver(() => { if (live.textContent) window.followupAnnouncements.push(live.textContent); })
+      .observe(live, {childList: true, subtree: true});
+  });
+  const loadPrefix = async through => {
+    const rows = recording.rows.filter(row => row.seq <= through);
+    await page.locator('#replay-file').setInputFiles({name: 'public-prefix.jsonl', mimeType: 'application/x-ndjson',
+      buffer: Buffer.from(rows.map(JSON.stringify).join('\n'))});
+    await page.locator('#replay-feedback').filter({hasText: /Loaded public events/}).waitFor();
+  };
+  await loadPrefix(group.at(-1).seq);
+  await page.evaluate(() => { window.followupAnnouncements = []; });
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await advanceReplayClock(page, Math.ceil(group.at(-1).wall_seconds * 1000 + 200), 'two-line EOF');
+  assert.match(await page.locator('#replay-label').textContent(), new RegExp('^Event ' + group.at(-1).seq + ' of ' + group.at(-1).seq + '$'));
+  assert.equal(await page.locator('#transcript article').count(), 2);
+  let announcements = await page.evaluate(() => window.followupAnnouncements);
+  assert.equal(announcements.length, 1, 'Natural EOF publishes the released group once');
+  assert.ok(group.every(line => announcements[0].includes(line.text)));
+  assert.ok(announcements[0].indexOf(group[0].text) < announcements[0].indexOf(group[1].text));
+  await page.locator('#replay-position').fill(String(group[0].seq));
+  await page.locator('#replay-position').dispatchEvent('input');
+  await page.evaluate(() => { window.followupAnnouncements = []; });
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await advanceReplayClock(page, 250, 'seek into EOF conversation');
+  announcements = await page.evaluate(() => window.followupAnnouncements);
+  assert.equal(announcements.length, 1);
+  assert.equal(announcements[0].includes(group[0].text), false);
+  assert.equal(announcements[0].includes(group[1].text), true);
+  await loadPrefix(close.seq);
+  await page.evaluate(() => { window.followupAnnouncements = []; });
+  await page.getByRole('button', {name: 'Play recording'}).click();
+  await advanceReplayClock(page, Math.ceil(close.wall_seconds * 1000 + 800), 'closed group at EOF');
+  assert.equal(await page.evaluate(() => window.followupAnnouncements.length), 1, 'Previously announced group is not repeated');
+  await writeFile(join(output, 'followup-eof.json'), JSON.stringify({
+    firstDialogueSequences: group.map(row => row.seq), eofSequence: group.at(-1).seq,
+    transcriptEntries: 2, fullPlaybackDeliveries: 1, seekPosition: group[0].seq,
+    afterSeekDeliveredSequences: [group[1].seq], alreadyClosedDeliveries: 1,
+  }, null, 2));
 });
