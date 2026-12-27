@@ -1234,7 +1234,13 @@ async function phaseFixture(page) {
   await page.clock.install();
   await page.reload();
   await page.locator('[data-robot="SPECTRA"] .robot-art:visible').waitFor();
-  return {world, journal, disconnect(value) { unavailable = value; }, limit(value) { through = value; }};
+  async function advance() {
+    // Advancing the browser clock schedules a poll, but its response can still be in flight.
+    const target = Math.min(journal.length, through);
+    await page.clock.runFor(500);
+    await page.locator('#journal-seq').filter({hasText: new RegExp('^' + target + '$')}).waitFor();
+  }
+  return {world, journal, advance, disconnect(value) { unavailable = value; }, limit(value) { through = value; }};
 }
 
 test('inference presentation follows public readiness, stays active, and does not repeat speech after reconnect',
@@ -1602,15 +1608,7 @@ test('F3 a cursor rebuild does not redeliver an accessibility announcement', {ti
 test('F5 readiness after phase closure cannot overwrite the final role status', {timeout: 45000}, async t => {
   const origin = await server(t, 'reactive');
   const page = await pageFor(t, origin, {width: 1280, height: 850});
-  const {journal} = await phaseFixture(page);
-  const advance = async () => {
-    for (let attempt = 0; attempt < 40; attempt++) {
-      await page.clock.runFor(150);
-      if (await page.locator('#journal-seq').textContent() === String(journal.length)) return;
-      await new Promise(resolve => setTimeout(resolve, 30));
-    }
-    assert.fail('The synthetic public journal did not reach the requested event');
-  };
+  const {journal, advance} = await phaseFixture(page);
   journal.push({kind: 'phase_open', window: 1, phase: 'broadcast'},
     {kind: 'ready', window: 1, phase: 'broadcast', role: 'SPECTRA', disposition: 'ready'},
     {kind: 'phase_closed', window: 1, phase: 'broadcast'});
@@ -1618,7 +1616,6 @@ test('F5 readiness after phase closure cannot overwrite the final role status', 
   assert.equal(await page.locator('[data-ready="SPECTRA"]').getAttribute('data-state'), 'ready');
   journal.push({kind: 'ready', window: 1, phase: 'broadcast', role: 'SPECTRA', disposition: 'fallback'});
   await advance();
-  await page.locator('#journal-seq').filter({hasText: String(journal.length)}).waitFor();
   assert.equal(await page.locator('[data-ready="SPECTRA"]').getAttribute('data-state'), 'ready');
   journal.push({kind: 'phase_open', window: 2, phase: 'broadcast'},
     {kind: 'dialogue', window: 2, phase: 'broadcast', role: 'SPECTRA', text: 'New conversation.'},
@@ -1918,19 +1915,20 @@ test('F1 every released recorded line plays once in order and the recording can 
 test('F5 stale manual readiness cannot seal a newer open slot', {timeout: 45000}, async t => {
   const origin = await server(t, 'manual');
   const page = await pageFor(t, origin, {width: 1280, height: 850});
-  const {journal} = await phaseFixture(page);
+  const {journal, advance} = await phaseFixture(page);
   journal.push({kind: 'phase_open', window: 1, phase: 'commit'},
     {kind: 'manual_request', window: 1, role: 'PYRA', request_id: 'old'},
     {kind: 'phase_closed', window: 1, phase: 'commit'},
     {kind: 'phase_open', window: 2, phase: 'commit'},
     {kind: 'manual_request', window: 2, role: 'PYRA', request_id: 'new'},
     {kind: 'ready', window: 1, phase: 'commit', role: 'PYRA', disposition: 'fallback'});
-  await page.clock.runFor(500);
+  await advance();
   const submit = page.locator('[data-editor="PYRA"] [data-submit]');
   assert.equal(await submit.isEnabled(), true);
+  assert.match(await page.locator('[data-editor="PYRA"] [data-feedback]').textContent(), /Window 2 is accepting a plan/);
   assert.equal(await page.locator('[data-ready="PYRA"]').getAttribute('data-state'), 'pending');
   journal.push({kind: 'ready', window: 2, phase: 'commit', role: 'PYRA', disposition: 'ready'});
-  await page.clock.runFor(500);
+  await advance();
   assert.equal(await submit.isDisabled(), true);
   assert.match(await page.locator('[data-editor="PYRA"] [data-feedback]').textContent(), /sealed for window 2/);
 });
