@@ -159,6 +159,18 @@ test('missing images are explicit without losing final state or diagnostics', as
   assert.match(await page.locator('#SPECTATORUnavailable').textContent(), /unavailable|missing/i);
 });
 
+async function importExampleByKeyboard(page) {
+  const button = page.getByRole('button', {name: 'Import run folder', exact: true});
+  // Playwright enables chooser interception asynchronously. Subscribe before
+  // the focus round trip so Enter cannot outrun the browser's listener.
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    button.press('Enter'),
+  ]);
+  assert.equal(await chooser.element().getAttribute('id'), 'directory');
+  await chooser.setFiles(join(root, 'example_run'));
+}
+
 test('built workbench imports actual legacy v2 and new v3 directories and JSON', async t => {
   const server = await companion();
   t.after(() => server.close());
@@ -166,10 +178,7 @@ test('built workbench imports actual legacy v2 and new v3 directories and JSON',
   await openWorkbench(page, server.origin);
   assert.match(await page.title(), /Parallax Relay/);
   await page.locator('[data-tab="evaluation"]').click();
-  await page.getByRole('button', {name: 'Import run folder', exact: true}).focus();
-  const chooser = page.waitForEvent('filechooser');
-  await page.keyboard.press('Enter');
-  await (await chooser).setFiles(join(root, 'example_run'));
+  await importExampleByKeyboard(page);
   await page.locator('#final-state').waitFor();
   assert.deepEqual(JSON.parse(await page.locator('#final-state pre').textContent()), (await native(environment, 'legacy-v2')).final_state);
   assert.ok(await page.locator('#final-spectator').evaluate(async image => {await image.decode(); return image.naturalWidth > 0;}));
@@ -244,10 +253,7 @@ test('workbench readiness waits for delayed initial status before keyboard impor
   }
   assert.equal(await page.locator('#import-directory').evaluate(el => el === document.activeElement), false,
     'The real status continuation replaced the formerly focused button');
-  await page.getByRole('button', {name: 'Import run folder', exact: true}).focus();
-  const chooser = page.waitForEvent('filechooser');
-  await page.keyboard.press('Enter');
-  await (await chooser).setFiles(join(root, 'example_run'));
+  await importExampleByKeyboard(page);
   await page.locator('#final-state').waitFor();
   assert.deepEqual(JSON.parse(await page.locator('#final-state pre').textContent()), (await native(environment, 'legacy-v2')).final_state);
 });
