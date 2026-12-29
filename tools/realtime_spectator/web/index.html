@@ -32,6 +32,7 @@
         <p>Choose the match's <code>events.jsonl</code> file. It stays in this browser.</p>
         <label>Public recording <input id="replay-file" type="file" accept=".jsonl,application/x-ndjson"></label>
         <p id="replay-feedback" role="status"></p>
+        <section id="transition-details" hidden><h3>Replay diagnostics</h3><ul></ul></section>
         <div id="replay-controls" hidden>
           <button id="replay-play" type="button">Play recording</button>
           <label for="replay-position">Recording position</label>
@@ -147,6 +148,9 @@
     </section>
     <section id="manual" aria-labelledby="manual-heading" hidden>
       <div class="section-head"><h2 id="manual-heading">Manual controls</h2><span id="limits"></span></div>
+      <p id="motion-help" class="manual-help" hidden>Walk at 8 or run at 16 units per tick. Each started 30 walking or 15 running ticks costs 1 AP.
+        Jump adds 2 AP. Wait and unused ticks coast. Brake for free on the ground or spend 2 AP to stop immediately.
+        Slow to walking speed for machinery. Grounded pickups work at any speed.</p>
       <p class="manual-help">Build a sequence for each robot. All three sequences start on the same simulation tick.</p>
       <div id="editors" class="editors"></div>
     </section>

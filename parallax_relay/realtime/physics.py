@@ -15,6 +15,13 @@ TILE = 256
 HALF_WIDTH = 64
 HEIGHT = 192
 DRIVE = 16
+WALK = 8
+ACCELERATION = 2
+COAST = 1
+BRAKING = 4
+AIR_CONTROL = 1
+MOMENTUM = 'momentum-v1'
+MOMENTUM_SIM_REVISION = 2
 JUMP_IMPULSE = 20
 GRAVITY = 1
 
@@ -37,6 +44,25 @@ EXIT_RADIUS = TILE // 2
 LEFT_EDGE = -TILE // 2
 RIGHT_EDGE = EXIT_X + TILE // 2
 FALL_LIMIT = -2 * TILE
+
+
+def motion_rules():
+    return dict(version=MOMENTUM, walk=WALK, run=DRIVE, acceleration=ACCELERATION,
+                coast=COAST, braking=BRAKING, air_control=AIR_CONTROL)
+
+
+def approach(speed, target, change):
+    return max(speed - change, min(speed + change, target))
+
+
+def stop_distance(speed):
+    speed = abs(speed)
+    steps = speed // BRAKING
+    return speed * steps - BRAKING * steps * (steps + 1) // 2
+
+
+def movement_hud(robot):
+    return {**motion_rules(), 'brake_distance': stop_distance(robot.vx) if robot.grounded else None}
 
 
 @dataclass(frozen=True)
@@ -67,10 +93,13 @@ class Robot:
     pose: str = 'idle'
     program_cancelled: bool = False
     side_contact: str | None = None
+    motion: str | None = None
+    brake_rejected: bool = False
 
     def pose_state(self) -> dict:
         return {
             'x': self.x, 'y': self.y, 'vx': self.vx, 'vy': self.vy,
+            **({'motion': self.motion} if self.motion else {}),
             'grounded': self.grounded, 'facing': self.facing, 'pose': self.pose,
         }
 
@@ -86,6 +115,8 @@ class World:
     energy: int = 6
     coolant: int = 2
     completed: bool = False
+    momentum: bool = False
+    movement_revision: int = MOMENTUM_SIM_REVISION
 
     @property
     def exit_unlocked(self) -> bool:
@@ -124,10 +155,15 @@ class World:
     def replay_state(self) -> dict:
         """Include the state that can affect a later input, contact or reset."""
         state = self.snapshot()
+        if self.momentum:
+            state['movement'] = motion_rules()
+            if self.movement_revision >= 2:
+                state['movement_revision'] = self.movement_revision
         state['recovery'] = {
             role: {'checkpoint_x': robot.checkpoint_x,
                    'program_cancelled': robot.program_cancelled,
-                   'side_contact': robot.side_contact}
+                   'side_contact': robot.side_contact,
+                   **({'brake_rejected': True} if self.momentum and robot.brake_rejected else {})}
             for role, robot in self.robots.items()
         }
         return state
@@ -142,25 +178,35 @@ class TickInput:
     direction: int = 0
     jump: bool = False
     interaction: str | None = None
+    kind: str = 'WAIT'
+    first: bool = True
 
 
 NEUTRAL = TickInput()
+
+
+def duration(command):
+    return command['ticks'] if command['kind'] in ('RUN', 'WAIT', 'WALK', 'BRAKE') else 1
 
 
 def _input_at(program: Sequence[Mapping], offset: int) -> TickInput:
     """Sample an already-validated program, using half-open command intervals."""
     for command in program:
         kind = command['kind']
-        duration = command['ticks'] if kind in ('RUN', 'WAIT') else 1
-        if offset < duration:
-            if kind == 'RUN':
-                return TickInput(command['direction'], offset == command['jump_at'])
+        if kind == 'AUTO_BRAKE':
+            return TickInput(kind=kind)
+        length = duration(command)
+        if offset < length:
+            if kind in ('RUN', 'WALK'):
+                return TickInput(command['direction'], offset == command['jump_at'], kind=kind)
             if kind == 'JUMP':
-                return TickInput(jump=True)
+                return TickInput(jump=True, kind=kind)
+            if kind in ('BRAKE', 'EMERGENCY_STOP'):
+                return TickInput(kind=kind, first=offset == 0)
             if kind == 'WAIT':
                 return NEUTRAL
             return TickInput(interaction=kind)
-        offset -= duration
+        offset -= length
     return NEUTRAL
 
 
@@ -202,11 +248,29 @@ def _motor(world: World, role: str, action: str, solids: tuple[Solid, ...]) -> d
         world.heat = max(0, world.heat - VENT_COOLING)
         return _event(world, 'vented', 'PYRA vented the motor.', role)
     if world.bridge_powered or world.energy < REROUTE_ENERGY or world.heat + REROUTE_HEAT > HEAT_LIMIT:
-        return _event(world, 'blocked', 'The motor rejected the power transfer.', role, action=action)
+        message = 'The motor rejected the power transfer.'
+        if world.momentum:
+            message = ('The bridge is already powered.' if world.bridge_powered else
+                       'Insufficient energy for the motor.' if world.energy < REROUTE_ENERGY else
+                       'Vent the hot motor before rerouting.')
+        return _event(world, 'blocked', message, role, action=action)
     world.energy -= REROUTE_ENERGY
     world.heat += REROUTE_HEAT
     world.bridge_powered = True
     return _event(world, 'rerouted', 'FLUX powered the motor and extended the bridge.', role)
+
+
+def horizontal_speed(speed, control, grounded):
+    """Signed velocity for this tick, also used by the offline planning fixtures."""
+    if control.direction:
+        target = control.direction * (WALK if control.kind == 'WALK' else DRIVE)
+        return approach(speed, 0 if speed * target < 0 else target,
+                        ACCELERATION if grounded else AIR_CONTROL)
+    if not grounded or control.jump:
+        return speed
+    if control.kind == 'EMERGENCY_STOP':
+        return 0
+    return approach(speed, 0, BRAKING if control.kind in ('BRAKE', 'AUTO_BRAKE') else COAST)
 
 
 def _move(world: World, role: str, control: TickInput, solids: tuple[Solid, ...], events: list[dict]) -> None:
@@ -220,10 +284,25 @@ def _move(world: World, role: str, control: TickInput, solids: tuple[Solid, ...]
 
     previous_x = robot.x
     side = None
-    robot.vx = DRIVE * control.direction
-    if control.direction:
-        robot.facing = control.direction
-        moving_right = control.direction > 0
+    if world.momentum:
+        if control.kind != 'BRAKE':
+            robot.brake_rejected = False
+        elif control.first:
+            # A rejected player command consumes its whole slot. Host fallback
+            # still waits for the first supported tick before braking.
+            robot.brake_rejected = world.movement_revision >= 2 and not was_grounded
+        if control.kind in ('BRAKE', 'EMERGENCY_STOP') and control.first and not was_grounded:
+            events.append(_event(world, 'blocked', f'{role} needs support to brake.', role,
+                                 action=control.kind))
+        if robot.brake_rejected:
+            control = NEUTRAL
+        robot.motion = control.kind if was_grounded or control.direction else 'WAIT'
+        robot.vx = horizontal_speed(robot.vx, control, was_grounded)
+    else:
+        robot.vx = DRIVE * control.direction
+    if robot.vx:
+        robot.facing = 1 if robot.vx > 0 else -1
+        moving_right = robot.vx > 0
         left_edge, right_edge = world.horizontal_bounds()
         wall = (right_edge - HALF_WIDTH, 'right_wall') if moving_right else (left_edge + HALF_WIDTH, 'left_wall')
         faces = [wall]
@@ -235,6 +314,7 @@ def _move(world: World, role: str, control: TickInput, solids: tuple[Solid, ...]
             robot.vx = 0
 
     robot.vy -= GRAVITY
+    impact = -robot.vy
     ascending = robot.vy > 0
     vertical_contact = None
     if robot.vy:
@@ -263,7 +343,8 @@ def _move(world: World, role: str, control: TickInput, solids: tuple[Solid, ...]
     if ascending and vertical_contact is not None:
         events.append(_event(world, 'underside_contact', f'{role} hit an underside.', role, surface=vertical_contact))
     if landed:
-        events.append(_event(world, 'landing', f'{role} landed.', role, surface=vertical_contact))
+        events.append(_event(world, 'landing', f'{role} landed.', role, surface=vertical_contact,
+                             **({'impact': impact} if world.momentum else {})))
 
     # A restart always puts the entire footprint back on the safe starting bank.
     world.remember_checkpoint(robot)
@@ -290,6 +371,8 @@ def _reset_fall(world: World, role: str, events: list[dict]) -> None:
     robot.grounded = True
     robot.pose = 'idle'
     robot.side_contact = None
+    robot.motion = None
+    robot.brake_rejected = False
     robot.program_cancelled = True
     events.append(_event(world, 'respawn', f'{role} returned to its safe checkpoint.', role))
 
@@ -314,7 +397,17 @@ def step(world: World, programs: Mapping[str, Sequence[Mapping]], offset: int) -
     for action in ('VENT', 'REROUTE'):
         for role in ROLES:
             if controls[role].interaction == action:
-                events.append(world.operate_motor(role, action, solids))
+                robot = world.robots[role]
+                owner = 'PYRA' if action == 'VENT' else 'FLUX'
+                if world.momentum and role != owner:
+                    events.append(_event(world, 'blocked', f'Only {owner} can use {action}.',
+                                         role, action=action, reason='wrong_role'))
+                elif world.momentum and (not robot.grounded or not _supported(robot, solids)
+                                         or abs(robot.vx) > WALK):
+                    events.append(_event(world, 'blocked', f'{role} must be grounded at walking speed or slower.',
+                                         role, action=action, reason='speed_or_support'))
+                else:
+                    events.append(world.operate_motor(role, action, solids))
     solids = world.surfaces()
     for role in ROLES:
         _move(world, role, controls[role], solids, events)

@@ -115,7 +115,8 @@ class Coordinator:
             value = parse(reply.text, request.phase, window, request.request_id, self.settings,
                           experiment=request.experiment)
             if request.routine_exit is not None and not routine_actions(
-                    value['actions'], request.observation.hud['self']['x'], request.routine_exit):
+                    value['actions'], request.observation.hud['self']['x'], request.routine_exit,
+                    momentum=request.momentum):
                 return _Outcome('invalid_routine_action')
         except ActionPlanError as exc:
             return _Outcome(str(exc), plan_rejection=exc.diagnostic)

@@ -203,6 +203,11 @@ class Journal:
                 raise ValueError('initial world must be recorded once at tick zero')
             record = {'version': VERSION, 'run_id': self.run_id, 'type': 'initial', 'tick': 0,
                       'state_hash': _digest(_state(world))}
+            if getattr(world, 'momentum', False):
+                from .physics import motion_rules
+                record['movement'] = motion_rules()
+                if world.movement_revision >= 2:
+                    record['movement_revision'] = world.movement_revision
             if room is not None:
                 record['room'] = room
             self._append('simulation.jsonl', record)
@@ -287,6 +292,18 @@ def replay(out: Path) -> dict[str, Any]:
         world = initial_two_route_world(room['viable_route'], room_version=room['version'])
     else:
         world = initial_world()
+    if 'movement' in records[0]:
+        from .physics import MOMENTUM_SIM_REVISION, motion_rules
+
+        # Older local momentum recordings used an unversioned brake rule.
+        movement_revision = records[0].get('movement_revision', 1)
+        if (version != VERSION or _bytes(records[0]['movement']) != _bytes(motion_rules())
+                or type(movement_revision) is not int or movement_revision not in (1, MOMENTUM_SIM_REVISION)):
+            raise ValueError('unsupported recorded movement')
+        world.momentum = True
+        world.movement_revision = movement_revision
+    elif 'movement_revision' in records[0]:
+        raise ValueError('unsupported recorded movement')
     if _digest(_state(world)) != records[0].get('state_hash'):
         raise ValueError('initial state mismatch')
     programs = None

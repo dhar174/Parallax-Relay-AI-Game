@@ -2,6 +2,48 @@
 
 ## Real-time development contract
 
+### Momentum in new offline physics matches
+
+The offline launcher uses the `-momentum-v1` contract suffix and
+`realtime-hud-v3` or `two-route-hud-v3`. Original named profiles, comparison
+settings and their archived records keep the older contracts described below.
+The new HUD gives the acting robot its velocity, ground support, movement
+constants and level-ground braking distance (null in flight). Sensor images
+retain their original role filters.
+
+Submit 1–8 sequential commands within 12 personal points and 120 ticks.
+Use the same four required keys as below with null for unused fields.
+Durations and offsets are integers. Costs round up per command.
+
+| Command | Parameters | Personal points |
+|---|---|---|
+| WALK or RUN | direction −1 or 1, 1–90 ticks, optional jump_at from 0 to ticks minus 1 | 1 per started 30 or 15 ticks respectively, plus 2 for a jump |
+| WAIT or BRAKE | 1–120 ticks | 0 |
+| EMERGENCY_STOP, JUMP, VENT, REROUTE, COLLECT | No parameters, one tick | 2 |
+
+Speeds use subunits per tick (256 per tile, 60 ticks per second). Walk at
+8 or run at 16. Ground drive approaches its target by 2 each tick. Reverse
+through zero. WAIT and unused ground ticks slow by 1. BRAKE slows by 4 and
+EMERGENCY_STOP zeroes horizontal speed before movement without spending
+team energy. Jumping carries momentum. In flight steering changes speed by
+at most 1 and neutral flight preserves horizontal speed. Both brakes need
+support when the command starts. An airborne attempt consumes its whole
+scheduled duration. The robot coasts through any remaining ticks after
+landing.
+
+The operator must have support and absolute speed at most 8 before VENT
+and REROUTE, including at the service relay. Grounded collection after
+movement allows any speed. All reach, ownership, team and resource checks
+remain. A routine window allows WAIT, BRAKE and forward WALK or RUN with
+no jump or overshoot, including the coast after the last command.
+
+At release the host brakes for a missing or rejected plan. If airborne,
+braking begins on the first supported step. The original disposition
+remains visible. A fall still cancels the program. All other barrier,
+retry and privacy rules apply.
+
+### Original contracts and shared guarantees
+
 The fixed-step room uses a separate request contract. Each role receives its
 sampled PNG and physics HUD from the same window-opening tick. In
 `realtime-player-v4`, the `realtime-hud-v2` observation names its `sensor_format`
@@ -66,7 +108,7 @@ feet on the exit bank and a full robot width of support. The check uses
 the poses and terrain drawn for everyone, without reading private sensors,
 notes or the other players' plans. A numeric `routine_exit` permits WAIT and
 horizontal RUN toward that coordinate without overshooting. A violation
-yields `invalid_routine_action` and neutral input for that role. The next
+yields `invalid_routine_action` and the applicable movement fallback. The next
 window always regroups. Physics and sealed release are unchanged.
 
 The relay-walk contract extends the Two Route room with a service relay.
@@ -98,8 +140,8 @@ zero-based offset within that command. Programs run sequentially, with neutral
 input for unused ticks.
 
 A phase admits valid replies until its monotonic deadline. At the deadline,
-missing speech becomes silence and an unfilled commit slot becomes a neutral
-program. Programs that fail validation leave the role without an accepted plan.
+missing speech becomes silence. Unfilled commitments use neutral input in
+classic games and controlled braking in momentum games. Programs that fail validation leave the role without an accepted plan.
 Commands that fail in the world, such as jumping without ground support, consume
 their scheduled slot. At release all three programs, including any fallback,
 begin at offset zero on the same tick. The host reserves the possible attempts

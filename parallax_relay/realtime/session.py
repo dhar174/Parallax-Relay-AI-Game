@@ -48,10 +48,11 @@ class Session:
             adaptive, compact = comparison_options(profile.name, comparison_arm)
         elif adaptive and (mode in ('live', 'baseline') or settings.clock_mode != 'freeze'):
             raise ValueError('Adaptive windows require offline physics with a frozen discussion clock')
+        points, slots = (12, 8) if settings.momentum else (8, 4)
         if discussion is not None:
             if (discussion not in POLICIES or not adaptive or (not relay_profile and mode not in ('reactive', 'two-route'))
                     or settings.communication_rounds != 1 or settings.window_ticks != 120
-                    or settings.max_attempts != 1 or settings.action_points != 8 or settings.max_commands != 4):
+                    or settings.max_attempts != 1 or settings.action_points != points or settings.max_commands != slots):
                 raise ValueError('Discussion policies require offline adaptive single-broadcast physics')
         elif comparison_arm is None and (compact or (trial and (trial.extended_walk or trial.relay_walk))):
             raise ValueError('Compact context and travel fixtures require a discussion policy')
@@ -64,8 +65,8 @@ class Session:
         if (mode == 'two-route') != (trial is not None):
             raise ValueError('Two-route configuration requires the offline two-route mode')
         if trial and (settings.clock_mode != 'freeze' or settings.communication_rounds != 1
-                      or settings.window_ticks != 120 or settings.action_points != 8
-                      or settings.max_commands != 4 or settings.max_attempts != 1):
+                      or settings.window_ticks != 120 or settings.action_points != points
+                      or settings.max_commands != slots or settings.max_attempts != 1):
             raise ValueError('The two-route fixture requires the fixed broadcast and action settings')
         if (mode in ('live', 'relay-test')) != (profile is not None):
             raise ValueError('Live execution requires the named live profile')
@@ -95,6 +96,11 @@ class Session:
             self.world = two_route.initial_world(route, room_version=version)
         else:
             self.world = initial_world()
+        self.world.momentum = settings.momentum
+        self.motion_limits = {}
+        if settings.momentum:
+            from .physics import motion_rules
+            self.motion_limits = dict(movement=motion_rules(), max_commands=settings.max_commands)
         self._durable_view = self.world.snapshot() if mode != 'baseline' else None
         self._start_lock = Lock()
         self._done = Event()
@@ -126,7 +132,7 @@ class Session:
                   action_points=0 if mode == 'baseline' else settings.action_points,
                   max_windows=12 if mode == 'baseline' else settings.max_windows,
                   sources={r: self._source(r) for r in ROLES},
-                  tick_rate=settings.tick_rate, clock_mode=settings.clock_mode, **experiment)
+                  tick_rate=settings.tick_rate, clock_mode=settings.clock_mode, **self.motion_limits, **experiment)
         if mode != 'baseline':
             self.emit('state', world=self._durable_view)
         room_details = {}
@@ -147,7 +153,8 @@ class Session:
                              room_version=room_version,
                              player_feed=feed_identity(),
                              contract=None if mode == 'baseline' else contract_identity(
-                                 two_route=bool(viable_route or (discussion and trial)), experiment=bool(discussion),
+                                 two_route=bool(viable_route or ((discussion or settings.momentum) and trial)),
+                                 experiment=bool(discussion), momentum=settings.momentum,
                                  relay_walk=relay_walk),
                              source=collect_source(Path(__file__).resolve().parents[2]),
                              environment=collect_environment(),
@@ -239,7 +246,7 @@ class Session:
                 'running' if self._thread else 'idle', 'run_id': self.journal.run_id,
                 'window_policy': self.window_policy.value,
                 'window_ticks': 1 if self.mode == 'baseline' else self.settings.window_ticks,
-                'action_points': 0 if self.mode == 'baseline' else self.settings.action_points}
+                'action_points': 0 if self.mode == 'baseline' else self.settings.action_points, **self.motion_limits}
 
     def submit(self, data):
         if self.mode != 'manual':
@@ -380,6 +387,10 @@ class Session:
                     self.emit('observation', role=role, window=window, tick=self.world.tick)
                 programs, _ = await self._coordinate(coordinator, observations, window, deadline)
                 self.journal.private('private_notes', notes=coordinator.notes)
+                if self.world.momentum:
+                    # Empty after coordination means no accepted plan. Explicit waits
+                    # and the continuous clock's neutral steps do not take this path.
+                    programs = {role: plan or [dict(kind='AUTO_BRAKE')] for role, plan in programs.items()}
                 settlement = (Settlement(self.window_policy, self.world, programs)
                               if self.window_policy is Policy.SHORT else None)
                 started_at = time.monotonic()
@@ -418,8 +429,9 @@ class Session:
 
     def _sample(self, window):
         if self.two_route:
+            limits = self.settings if self.profile or self.discussion or self.settings.momentum else None
             return {role: two_route.observe(self.world, role, window,
-                                            settings=self.settings if self.profile or self.discussion else None,
+                                            settings=limits,
                                             consequences=self._feedback[role],
                                             travel_checkpoints=bool(self.trial and self.trial.travel_checkpoints))
                     for role in ROLES}
@@ -488,20 +500,27 @@ class Session:
                                  ticks=self.world.tick - initial_tick)
 
     def _step(self, programs, offset, *, release=None, sample_tick=None):
+        previous = self._durable_view['robots'] if self.world.momentum else None
         consequences = step(self.world, programs, offset)
         self.journal.record_tick(self.world, programs, offset)
         self._durable_view = self.world.snapshot()
         tick = self.world.tick
         if release is not None:
+            fallback = [r for r, plan in programs.items() if plan and plan[0]['kind'] == 'AUTO_BRAKE']
             self.emit('window_started', window=self.window, tick=tick, start_tick=tick,
-                      plans=programs, dispositions=release,
+                      plans={r: [] if r in fallback else plan for r, plan in programs.items()},
+                      **({'automatic_braking': fallback} if fallback else {}), dispositions=release,
                       starts={r: tick for r in ROLES}, sources={r: self._source(r) for r in ROLES},
                       sample_tick=sample_tick, observation_age_ticks=tick - 1 - sample_tick)
-        if release is not None or consequences or tick % 3 == 0:
+        changed = self.world.momentum and any(
+            (robot.motion, robot.facing) != (previous[r].get('motion'), previous[r]['facing'])
+            for r, robot in self.world.robots.items())
+        if release is not None or consequences or changed or tick % 3 == 0:
             self.emit('state', window=self.window, tick=tick, world=self._durable_view)
         for consequence in consequences:
             if consequence.get('role') in self._feedback:
-                self._feedback[consequence['role']].append(consequence)
+                feedback = {k: v for k, v in consequence.items() if k not in ('impact', 'motion')}
+                self._feedback[consequence['role']].append(feedback)
             payload = dict(consequence)
             event_kind = payload.pop('kind')
             self.emit('consequence', window=self.window, event_kind=event_kind, **payload)

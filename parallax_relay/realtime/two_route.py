@@ -152,14 +152,22 @@ class TwoRouteWorld(p.World):
             return p._event(self, 'blocked', f'{role} could not reach a route motor.', role, action=action)
         if action == 'VENT':
             if self.coolant < p.VENT_COOLANT or self.motor_heat[name] <= p.HEAT_LIMIT - p.REROUTE_HEAT:
-                return p._event(self, 'blocked', 'The motor could not be vented.', role, action=action)
+                reason = 'The motor could not be vented.'
+                if self.momentum:
+                    reason = 'No coolant left.' if self.coolant < p.VENT_COOLANT else 'The motor is cool enough.'
+                return p._event(self, 'blocked', reason, role, action=action)
             self.coolant -= p.VENT_COOLANT
             self.motor_heat[name] = max(0, self.motor_heat[name] - p.VENT_COOLING)
             return p._event(self, 'vented', f'PYRA vented the {name} motor.', role, route=name)
         if (name != self.viable_route or self.powered_route or self.energy < p.REROUTE_ENERGY
                 or self.motor_heat[name] + p.REROUTE_HEAT > p.HEAT_LIMIT):
-            return p._event(self, 'blocked', f'The {name} motor rejected the power transfer.',
-                            role, action=action, route=name)
+            reason = f'The {name} motor rejected the power transfer.'
+            if self.momentum:
+                reason = ('A bridge is already powered.' if self.powered_route else
+                          'Insufficient energy for the motor.' if self.energy < p.REROUTE_ENERGY else
+                          'Vent the hot motor first.' if self.motor_heat[name] + p.REROUTE_HEAT > p.HEAT_LIMIT
+                          else reason)
+            return p._event(self, 'blocked', reason, role, action=action, route=name)
         self.powered_route = name
         self.bridge_powered = True
         self.energy -= p.REROUTE_ENERGY
@@ -258,7 +266,13 @@ class RelayWalkWorld(TwoRouteWorld):
             self.relay_heat += p.REROUTE_HEAT
             self.relay_opened = True
             return p._event(self, 'relay_powered', 'FLUX powered the exit relay.', role)
-        return p._event(self, 'blocked', 'The exit relay rejected the operation.', role, action=action)
+        reason = 'The exit relay rejected the operation.'
+        if self.momentum:
+            if action == 'VENT':
+                reason = 'No coolant left.' if self.coolant < p.VENT_COOLANT else 'The relay is cool enough.'
+            else:
+                reason = 'Insufficient energy.' if self.energy < p.REROUTE_ENERGY else 'Vent the hot relay first.'
+        return p._event(self, 'blocked', reason, role, action=action)
 
     def snapshot(self) -> dict:
         state = super().snapshot()
@@ -394,6 +408,11 @@ def observe(world: TwoRouteWorld, role: str, window: int, *, settings=None, cons
             hud['mission'] = 'Power a bridge, collect the shard, service the exit relay together and extract.'
             if (heat := world.relay_reading(role)) is not None:
                 hud['your_relay_heat'] = heat
+    if world.momentum:
+        hud['schema'] = 'two-route-hud-v3'
+        hud['movement'].update(p.movement_hud(world.robots[role]))
+        hud.setdefault('limits', {}).update(window_ticks=settings.window_ticks, max_commands=settings.max_commands,
+                                            action_points=settings.action_points, walk_ticks_per_point=30)
     return Observation(role, window, json.dumps(hud, separators=(',', ':')), _player_image(world, role, window))
 
 
@@ -551,7 +570,23 @@ class TrialAgent:
         if request.phase == 'commit':
             actions = [] if self.role == 'FLUX' and self.stop_flux_at_fork else _plan(
                 request, circuit, self.missing_callout, self.follow_flux)
-            if (self.travel_vote or self.travel_checkpoints) and self.role == 'SPECTRA' and actions:
+            hud = request.observation.hud
+            if getattr(request, 'momentum', False) and actions and actions[0]['jump_at'] is not None:
+                # A launch at the lip first meets the face. Air steering resumes
+                # after clearing it. At tick 35, braking lands at the shard.
+                shard = self.role == 'SPECTRA'
+                actions = [dict(actions[0], ticks=35 if shard else 51), _command('BRAKE', ticks=4)]
+                if shard:
+                    actions.append(_command('COLLECT'))
+                    if not (self.travel_vote or self.travel_checkpoints or hud.get('service_relay')):
+                        actions.extend([_command('RUN', actions[0]['direction'], 18), _command('BRAKE', ticks=4)])
+            elif getattr(request, 'momentum', False):
+                from .players import _approach
+                if ((self.travel_vote or self.travel_checkpoints) and self.role == 'SPECTRA'
+                        and hud['exit_unlocked'] and actions):
+                    actions[0]['ticks'] = min(2, actions[0]['ticks'])
+                actions = _approach(actions, hud)
+            elif (self.travel_vote or self.travel_checkpoints) and self.role == 'SPECTRA' and actions:
                 # The development fixture lands beside the shard, then takes
                 # short walks to expose repeated safe scheduling opportunities.
                 if actions[0]['jump_at'] is not None:

@@ -50,24 +50,40 @@ function validateWorld(world) {
   return true;
 }
 
-function validatePlan(plan, mode) {
+const commandKinds = ['RUN', 'JUMP', 'WAIT', 'VENT', 'REROUTE', 'COLLECT'];
+const momentumKinds = [...commandKinds, 'WALK', 'BRAKE', 'EMERGENCY_STOP'];
+
+function validatePlan(plan, mode, limits) {
   const unused = value => value === undefined || value === null;
   const integerIn = (value, low, high) => Number.isSafeInteger(value) && value >= low && value <= high;
   const action = item => {
     if (!object(item) || !smallString(item.kind)) return false;
     const baseline = mode === 'baseline' || (!mode && (item.kind === 'MOVE' || item.kind === 'UNLOCK' || !unused(item.steps)));
-    if (baseline) {
+    if (baseline && !limits) {
       if (!['MOVE', 'WAIT', 'VENT', 'REROUTE', 'COLLECT', 'UNLOCK'].includes(item.kind) ||
           !unused(item.ticks) || !unused(item.jump_at)) return false;
       if (item.kind === 'MOVE') return (item.direction === -1 || item.direction === 1) && integerIn(item.steps, 1, 2);
       return (unused(item.direction) || item.direction === 0) && (unused(item.steps) || item.steps === 0);
     }
-    if (!['RUN', 'JUMP', 'WAIT', 'VENT', 'REROUTE', 'COLLECT'].includes(item.kind) || !unused(item.steps)) return false;
-    if (item.kind === 'RUN') return (item.direction === -1 || item.direction === 1) && integerIn(item.ticks, 1, 90) &&
+    if (limits && (Object.keys(item).length !== 4 ||
+        !['kind', 'direction', 'ticks', 'jump_at'].every(key => Object.hasOwn(item, key)))) return false;
+    if (!(limits ? momentumKinds : commandKinds).includes(item.kind) || !unused(item.steps)) return false;
+    if (item.kind === 'RUN' || item.kind === 'WALK') return (item.direction === -1 || item.direction === 1) && integerIn(item.ticks, 1, 90) &&
       (unused(item.jump_at) || integerIn(item.jump_at, 0, item.ticks - 1));
-    if (item.kind === 'WAIT') return unused(item.direction) && unused(item.jump_at) && integerIn(item.ticks, 1, 120);
+    if (item.kind === 'WAIT' || item.kind === 'BRAKE') return unused(item.direction) && unused(item.jump_at) && integerIn(item.ticks, 1, 120);
     return unused(item.direction) && unused(item.ticks) && unused(item.jump_at);
   };
+  if (limits) {
+    if (!Array.isArray(plan) || plan.length > limits.max_commands || !plan.every(action)) return false;
+    let ticks = 0, points = 0;
+    for (const item of plan) {
+      ticks += item.ticks ?? 1;
+      if (item.kind === 'RUN' || item.kind === 'WALK') {
+        points += Math.ceil(item.ticks / (item.kind === 'WALK' ? 30 : 15)) + (item.jump_at == null ? 0 : 2);
+      } else if (item.kind !== 'WAIT' && item.kind !== 'BRAKE') points += 2;
+    }
+    return ticks <= limits.window_ticks && points <= limits.action_points;
+  }
   return Array.isArray(plan) ? plan.length <= 100 && plan.every(action) : action(plan);
 }
 
@@ -76,12 +92,40 @@ function validateSource(value) {
     ['source', 'model', 'provider', 'thinking_level'].every(key => optional(value[key], smallString));
 }
 
-function validateEvent(event, mode) {
+function validateEvent(event, mode, limits) {
+  if (event.movement !== undefined) {
+    const rules = {version: 'momentum-v1', walk: 8, run: 16, acceleration: 2, coast: 1, braking: 4, air_control: 1};
+    if (event.kind !== 'match' || !['reactive', 'manual', 'test', 'two-route'].includes(event.mode) || !object(event.movement) ||
+        Object.keys(event.movement).length !== Object.keys(rules).length ||
+        !Object.entries(rules).every(([key, value]) => event.movement[key] === value) ||
+        event.max_commands !== 8 || !Number.isInteger(event.action_points) || event.action_points < 1 ||
+        event.action_points > 12 || !Number.isInteger(event.window_ticks) ||
+        event.window_ticks < 1 || event.window_ticks > 120) return false;
+  }
+  if (!event.movement && event.max_commands !== undefined &&
+      (event.kind !== 'match' || !Number.isInteger(event.max_commands) || event.max_commands < 1 || event.max_commands > 4)) return false;
+  if (event.impact !== undefined && (!limits || event.kind !== 'consequence' || event.event_kind !== 'landing' ||
+      !ROLES.has(event.role) || !Number.isInteger(event.impact) || event.impact < 0 || event.impact > 256)) return false;
+  if (event.automatic_braking !== undefined && (!limits || event.kind !== 'window_started' ||
+      !Array.isArray(event.automatic_braking) || event.automatic_braking.length > 3 ||
+      new Set(event.automatic_braking).size !== event.automatic_braking.length ||
+      !event.automatic_braking.every(role => ROLES.has(role) && event.plans?.[role]?.length === 0))) return false;
+  const validMotion = sample => {
+    if (!limits) return sample.motion === undefined;
+    const integer = (key, bound) => sample[key] === undefined ||
+      (Number.isSafeInteger(sample[key]) && Math.abs(sample[key]) <= bound);
+    return (sample.motion === undefined || momentumKinds.includes(sample.motion) || sample.motion === 'AUTO_BRAKE') &&
+      integer('x', MAX_GEOMETRY) && integer('y', MAX_GEOMETRY) && integer('vx', limits.movement.run) &&
+      integer('vy', 256) && (sample.facing === undefined || sample.facing === -1 || sample.facing === 1);
+  };
+  if (!validMotion(event) || (limits && (!optional(event.route, route => ['left', 'right'].includes(route)) ||
+      !optional(event.surface, smallString)))) return false;
   if (!PUBLIC_KINDS.has(event.kind)) return false;
   for (const key of ['wall_seconds', 'elapsed_seconds']) {
     if (event[key] !== undefined && (!boundedNumber(event[key]) || event[key] < 0 || event[key] > MAX_REPLAY_SECONDS)) return false;
   }
-  if (event.world !== undefined && !validateWorld(event.world)) return false;
+  if (event.world !== undefined && (!validateWorld(event.world) ||
+      [...ROLES].some(role => !validMotion(event.world.robots[role])))) return false;
   if (['state', 'checkpoint'].includes(event.kind) && !validateWorld(event.world)) return false;
   if (['phase_open', 'phase_closed', 'ready', 'dialogue'].includes(event.kind) && !PHASES.has(event.phase)) return false;
   if (['observation', 'ready', 'dialogue', 'manual_request'].includes(event.kind) && !ROLES.has(event.role)) return false;
@@ -104,7 +148,7 @@ function validateEvent(event, mode) {
   if (!optional(event.players, value => object(value) && Object.entries(value).every(([role, player]) =>
       ROLES.has(role) && object(player) && optional(player.source, validateSource)))) return false;
   if (event.kind === 'window_started') {
-    for (const [field, validate] of [['plans', value => validatePlan(value, mode)], ['dispositions', smallString]]) {
+    for (const [field, validate] of [['plans', value => validatePlan(value, mode, limits)], ['dispositions', smallString]]) {
       if (event[field] === undefined) continue; // Early public journals omitted released plans.
       if (!object(event[field]) || Object.entries(event[field]).some(([role, value]) => !ROLES.has(role) || !validate(value))) return false;
     }
@@ -119,7 +163,7 @@ export function readRecording(text) {
   if (typeof text !== 'string' || text.length > MAX_RECORDING_BYTES) throw Error('Recording is too large.');
   const lines = text.split(/\r?\n/u).map((line, index) => ({line, number: index + 1})).filter(item => item.line.trim());
   if (!lines.length) throw Error('The public event recording is empty.');
-  let run = '', previous = 0, mode = '';
+  let run = '', previous = 0, mode = '', limits = null;
   const events = lines.map(({line, number}) => {
     let event;
     try { event = JSON.parse(line); } catch { throw Error('The recording contains invalid JSON at line ' + number + '.'); }
@@ -130,8 +174,10 @@ export function readRecording(text) {
         !Number.isSafeInteger(event.window) || event.window < 0 || (run && event.run_id !== run)) {
       throw Error('Choose one ordered public events.jsonl recording (line ' + number + ').');
     }
-    if (!validateEvent(event, mode)) throw Error('Invalid or unsupported public event at line ' + number + ' (sequence ' + event.seq + ').');
+    if (event.kind === 'match' && (limits || event.movement && previous)) throw Error('Unexpected movement contract.');
+    if (!validateEvent(event, mode, limits)) throw Error('Invalid or unsupported public event at line ' + number + ' (sequence ' + event.seq + ').');
     if (event.kind === 'match' && typeof event.mode === 'string') mode = event.mode;
+    if (event.kind === 'match' && event.movement) limits = event;
     previous = event.seq;
     run = event.run_id;
     return event;
@@ -205,3 +251,28 @@ export function replayTimeline(events) {
 export function replayTimes(events) { return replayTimeline(events).times; }
 
 export {MAX_RECORDING_BYTES};
+
+// Inspect the journal once, independently of seeks, page batching and the speech queue.
+export function missingTransitions(events) {
+  const air = new Map(), gaps = [];
+  for (const event of events) {
+    if (event.kind === 'consequence' && ['fell', 'respawn', 'landing'].includes(event.event_kind)) {
+      air.delete(event.role);
+    }
+    if (!event.world?.robots) continue;
+    for (const role of ROLES) {
+      const robot = event.world.robots[role], before = air.get(role);
+      if (robot.grounded === false) air.set(role, event.tick);
+      else if (robot.grounded === true && before !== undefined) {
+        if (event.tick > before && robot.pose !== 'landing') {
+          gaps.push({role, from: before, to: event.tick});
+        }
+        air.delete(role);
+      }
+    }
+  }
+  // A final state is generally emitted just before the consequences for its tick.
+  const confirmed = new Set(events.filter(e => e.kind === 'consequence' &&
+    ['landing', 'respawn', 'fell'].includes(e.event_kind)).map(e => e.role + '/' + e.tick));
+  return gaps.filter(g => !confirmed.has(g.role + '/' + g.to)).slice(0, 40);
+}

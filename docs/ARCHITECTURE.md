@@ -25,6 +25,21 @@ All module names above are relative to `parallax_relay/`.
 
 ## Real-time development room
 
+The launcher selects the movement contract before a session starts.
+`physics.py` integrates signed integer speed before swept displacement and
+owns contact and interaction outcomes. `wire.py` measures a whole program,
+`coordination.py` preserves the submission result and `session.py` installs
+automatic braking only when releasing an unfilled commitment. `pacing.py`
+counts explicit durations before testing for settlement. No physics runs on
+the presentation timer.
+
+The spectator consumes final poses and public contact data. `web/motion.js`
+uses distance for strides and a pausable clock for impacts and machinery.
+The deck appears immediately on power. Only its bracing and lights continue.
+The animation packer adds articulated spectator sheets separately from the
+immutable player feed assets. Run `python tools/realtime_spectator/pack_art.py --check`
+to check frame registration and generated files.
+
 The `parallax_relay.realtime` package owns two fixed-step development
 rooms. Its Python physics solver applies inputs, handles contacts and recovery,
 and evaluates completion. The host paces the default 60 Hz simulation and owns

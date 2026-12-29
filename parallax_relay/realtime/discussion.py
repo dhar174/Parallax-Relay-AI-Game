@@ -25,8 +25,27 @@ def public_travel(actors, bank, open_exit, energy, coolant):
     return Travel(open_exit, energy, coolant)
 
 
-def routine_actions(actions, x, exit_x):
+def routine_actions(actions, x, exit_x, *, momentum=False):
     """A routine request can wait or drive toward the exit without passing it."""
+    if momentum:
+        from .physics import TickInput, duration, horizontal_speed
+        direction = 1 if exit_x > x else -1
+        speed = 0  # public_travel only admits stationary, supported actors
+        for action in actions:
+            if (action['kind'] not in ('WAIT', 'RUN', 'WALK', 'BRAKE') or action['jump_at'] is not None
+                    or action['direction'] not in (None, direction)):
+                return False
+            control = TickInput(action['direction'] or 0, kind=action['kind'])
+            for _ in range(duration(action)):
+                speed = horizontal_speed(speed, control, True)
+                x += speed
+                if direction * (exit_x - x) < 0:
+                    return False
+        # Implicit neutral padding must also be safe.
+        while speed:
+            speed = horizontal_speed(speed, TickInput(), True)
+            x += speed
+        return direction * (exit_x - x) >= 0
     for action in actions:
         if action['kind'] == 'WAIT':
             continue

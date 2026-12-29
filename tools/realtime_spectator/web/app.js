@@ -1,7 +1,7 @@
 import {Scene, ROLES, COLORS} from './scene.js';
 import {Manual} from './manual.js';
 import {StagePresentation} from './presentation.js';
-import {MAX_RECORDING_BYTES, readRecording, replayTimeline} from './replay.js';
+import {MAX_RECORDING_BYTES, readRecording, replayTimeline, missingTransitions} from './replay.js';
 
 const byId = id => document.getElementById(id);
 const modeLabels = {
@@ -98,6 +98,7 @@ const illustratedFeeds = {SPECTRA: 'Optical', PYRA: 'Thermal Bloom', FLUX: 'Circ
 
 function configure(data) {
   if (typeof data.mode === 'string') mode = data.mode;
+  scene.configureMotion(data.movement?.version === 'momentum-v1');
   scene.baseline = mode === 'baseline';
   const relayWalk = ['two-route-relay-walk-v1', 'two-route-relay-walk-v2'].includes(data.room_version);
   twoRoute = mode === 'two-route' || data.room_version === 'two-route-physics-v1' || relayWalk;
@@ -415,9 +416,11 @@ function describeAction(action) {
   if (!action || typeof action.kind !== 'string') return 'Unavailable';
   if (action.kind === 'MOVE') return (action.direction === -1 || action.direction === 1) && Number.isInteger(action.steps)
     ? 'Move ' + (action.direction === -1 ? 'left' : 'right') + ' ' + action.steps + (action.steps === 1 ? ' tile' : ' tiles') : 'Unavailable';
-  if (action.kind === 'RUN') return (action.direction === -1 || action.direction === 1) && Number.isInteger(action.ticks)
-    ? 'Run ' + (action.direction === -1 ? 'left' : 'right') + ' for ' + action.ticks +
+  if (action.kind === 'RUN' || action.kind === 'WALK') return (action.direction === -1 || action.direction === 1) && Number.isInteger(action.ticks)
+    ? (action.kind === 'RUN' ? 'Run ' : 'Walk ') + (action.direction === -1 ? 'left' : 'right') + ' for ' + action.ticks +
       ' ticks' + (action.jump_at == null ? '' : ', jump at +' + action.jump_at) : 'Unavailable';
+  if (action.kind === 'BRAKE') return 'Brake for ' + action.ticks + ' ticks';
+  if (action.kind === 'EMERGENCY_STOP') return 'Emergency stop (2 AP)';
   if (action.kind === 'WAIT') return Number.isInteger(action.ticks) ? 'Wait ' + action.ticks + (action.ticks === 1 ? ' tick' : ' ticks') : 'Wait';
   return ['JUMP', 'VENT', 'REROUTE', 'COLLECT', 'UNLOCK'].includes(action.kind) ? words(action.kind).toLowerCase() : 'Unavailable';
 }
@@ -429,7 +432,8 @@ function released(event) {
   if (planMap && typeof planMap === 'object') {
     for (const role of ROLES) {
       const plan = planMap[role];
-      let label = 'Neutral';
+      let label = event.automatic_braking?.includes(role)
+        ? 'Automatic braking by host · ' + words(event.dispositions?.[role] || 'fallback') : 'Neutral';
       if (Array.isArray(plan) && plan.length) label = plan.map(describeAction).join(' → ');
       else if (plan && typeof plan.kind === 'string') label = describeAction(plan);
       make('li', list, role + ' · ' + label);
@@ -488,6 +492,9 @@ function matchActivity() {
   }
   if (phase === 'action') {
     if (!heldRoles.length) return 'Carrying out the released plans';
+    if (scene.momentum && heldRoles.some(role => scene.world?.robots[role]?.vx)) {
+      return teamList.format(heldRoles) + ' · waiting with passive coasting';
+    }
     return teamList.format(heldRoles) + (heldRoles.length === 1 ? ' planned a hold' : ' planned to hold');
   }
   return 'Preparing the next team action';
@@ -564,6 +571,7 @@ function eventRow(event, historical) {
       break;
     case 'dialogue': dialogue(event, historical); break;
     case 'window_started':
+      if (scene.momentum) scene.motion.setPlans(event.plans, event.start_tick ?? event.tick);
       announceGroup(currentGroup, historical, event.seq); currentGroup = null;
       phase = 'action'; status = 'running'; awaitingReplies = false; lastBlock = '';
       scene.clearThinking();
@@ -815,6 +823,11 @@ byId('replay-file').addEventListener('change', async event => {
       setText('replay-feedback', 'The recording could not be displayed. The previous viewer remains available.');
       return;
     }
+    const details = byId('transition-details'), gaps = missingTransitions(events);
+    details.hidden = !gaps.length;
+    details.querySelector('ul').replaceChildren();
+    for (const gap of gaps) make('li', details.querySelector('ul'),
+      gap.role + ' · ticks ' + gap.from + '–' + gap.to + ' · landing time and impact unavailable');
     setText('replay-feedback', ['Loaded public events. Player input images are not included.', ...timeline.warnings].join(' '));
   } catch (error) {
     if (selection === replaySelection) setText('replay-feedback', error instanceof Error ? error.message : 'Could not read the recording.');

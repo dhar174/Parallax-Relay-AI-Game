@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, ValidationError, model_serializer, model_validator
 
 from ..config import ConfigError, Rates
 from ..protocol import ROLES
@@ -19,7 +19,9 @@ class Settings(BaseModel):
     window_ticks: int = Field(default=120, ge=1, le=3600)
     tick_rate: Literal[60] = 60
     action_points: int = Field(default=8, ge=1, le=100)
-    max_commands: int = Field(default=4, ge=1, le=4)
+    max_commands: int = Field(default=4, ge=1, le=8)
+    momentum: bool = False
+
     phase_timeout_seconds: float = Field(default=20.0, gt=0, le=600)
     wall_seconds: float = Field(default=240.0, gt=0, le=3600)
     cleanup_seconds: float = Field(default=5.0, gt=0, le=5)
@@ -33,6 +35,22 @@ class Settings(BaseModel):
     max_consecutive_failures: int = Field(default=3, ge=1, le=20)
     history_turns: int = Field(default=4, ge=0, le=12)
     retry_delay_seconds: float = Field(default=0.5, ge=0, le=30)
+
+    @model_serializer(mode='wrap')
+    def serialize_settings(self, handler: SerializerFunctionWrapHandler) -> dict:
+        values = handler(self)
+        if not self.momentum:
+            values.pop('momentum', None)
+        return values
+
+    @model_validator(mode='after')
+    def movement_limits(self):
+        if self.momentum:
+            if self.max_commands != 8 or self.action_points > 12 or self.window_ticks > 120:
+                raise ValueError('Momentum games use at most 8 commands, 12 points and 120 ticks')
+        elif self.max_commands > 4:
+            raise ValueError('Classic movement allows at most four commands')
+        return self
 
     @property
     def timeout_seconds(self) -> float:
