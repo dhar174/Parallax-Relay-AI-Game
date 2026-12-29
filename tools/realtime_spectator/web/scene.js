@@ -1,3 +1,4 @@
+import {Motion} from './motion.js';
 export const ROLES = ['SPECTRA', 'PYRA', 'FLUX'];
 export const COLORS = {SPECTRA: '#31547b', PYRA: '#86411c', FLUX: '#006557'};
 const FRAME_COUNT = {idle: 4, walk: 6, jump: 4};
@@ -104,9 +105,11 @@ export class Scene {
     this.canvas.hidden = true;
     this.context = this.canvas.getContext('2d');
     this.clock = new PresentationClock();
+    this.motion = new Motion(this.clock);
     this.actors = {};
     this.assets = new Map();
     this.world = null;
+    this.stateTick = null;
     this.baseline = false;
     this.connected = false;
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -242,6 +245,11 @@ export class Scene {
 
   reset() {
     this.world = null;
+    this.stateTick = null;
+    this.sceneryKey = null;
+    this.motion.reset();
+    this.motion.pause(this.speechReplayPaused);
+    this.momentum = false;
     this.canvas.hidden = true;
     this.followCenter = null;
     this.projectedFrame = null;
@@ -268,9 +276,25 @@ export class Scene {
     this.paint(true);
   }
 
-  setWorld(world) {
+  configureMotion(enabled) {
+    if (enabled && !this.motionRequested) {
+      this.motionRequested = true;
+      for (const role of ROLES) {
+        const key = role.toLowerCase() + '-motion';
+        this.load(key, '/art/animations/sheets/' + key + '.png', 30);
+      }
+    }
+    this.momentum = enabled;
+  }
+
+  setWorld(world, contact = null) {
     if (!world || !ROLES.every(role => finite(world.robots?.[role]?.x) && finite(world.robots[role].y))) return;
+    if (this.momentum) {
+      for (const role of ROLES) this.motion.sample(role, world.robots[role], world.tick, this.historical);
+    }
     this.world = world;
+    if (contact === null) this.stateTick = world.tick;
+    else if (!this.historical && !this.baseline) this.motion.contact(contact, world);
     this.canvas.hidden = false;
     this.stage.dataset.tick = world.tick;
     document.querySelector('#await-scene').hidden = true;
@@ -283,7 +307,12 @@ export class Scene {
       const r = world.robots[role];
       const description = role + ' at column ' + (r.x / 256).toFixed(1) + ', height ' + (r.y / 256).toFixed(1) +
         ' tiles, ' + (r.grounded ? 'grounded' : 'airborne') + ', ' + r.pose;
-      this.positionText.get(role).textContent = description + '.';
+      const speed = Math.abs(r.vx ?? 0);
+      const steps = Math.floor(speed / 4);
+      const stopping = speed * steps - 2 * steps * (steps + 1);
+      const movement = this.momentum ? ' · velocity ' + (r.vx ?? 0) + ' units/tick · ' +
+        (r.grounded ? 'braking distance ' + stopping + ' units on flat ground' : 'airborne, brakes unavailable') : '';
+      this.positionText.get(role).textContent = description + movement + '.';
       return description;
     }).join('. ') + '.';
     this.paint(true);
@@ -293,20 +322,25 @@ export class Scene {
     const role = event.role;
     if (!this.world || !ROLES.includes(role) || !finite(event.x) || !finite(event.y)) return;
     const robot = {...this.world.robots[role]};
-    for (const key of ['x', 'y', 'vx', 'vy', 'facing', 'grounded', 'pose']) {
+    for (const key of ['x', 'y', 'vx', 'vy', 'facing', 'grounded', 'pose', 'motion']) {
       if (event[key] !== undefined) robot[key] = event[key];
     }
     if (this.world.tick > event.tick) return;
-    if (!this.historical && (event.event_kind === 'takeoff' || event.event_kind === 'landing')) {
+    if (!this.momentum && !this.historical && (event.event_kind === 'takeoff' || event.event_kind === 'landing')) {
       this.cues.set(role, {pose: event.event_kind, tick: event.tick, until: this.clock.now() + 100});
       clearTimeout(this.frame); this.frame = 0;
     } else if (['fell', 'respawn', 'underside_contact'].includes(event.event_kind)) {
       this.cues.delete(role);
     }
-    // A same-tick state already reflects the entire tick; some events describe
-    // an earlier moment within it. Keep the authoritative pose while showing cues.
-    if (this.world.tick === event.tick) this.paint(true);
-    else this.setWorld({...this.world, tick: event.tick, robots: {...this.world.robots, [role]: robot}});
+    if (this.stateTick === event.tick) {
+      // The full state already reflects the entire tick, including later contacts.
+      if (!this.historical && !this.baseline) this.motion.contact(event, this.world);
+      this.paint(true);
+    } else {
+      // Sparse recordings can carry several roles' poses in the contacts alone.
+      // Apply each pose before deciding whether its reaction is eligible.
+      this.setWorld({...this.world, tick: event.tick, robots: {...this.world.robots, [role]: robot}}, event);
+    }
   }
 
   queueSpeech(message) {
@@ -346,6 +380,7 @@ export class Scene {
   }
 
   setReplayPaused(paused) {
+    this.motion.pause(paused);
     this.speechReplayPaused = paused;
     this.syncSpeechPause();
   }
@@ -520,6 +555,17 @@ export class Scene {
   drawScenery(view) {
     const ctx = this.context;
     const pixelRatio = Math.min(devicePixelRatio || 1, 2);
+    // Moving actors and speech use DOM layers. Reuse the painted room until a
+    // surface, prop, asset or camera changes. Always draw active motor effects.
+    const world = this.world;
+    const key = JSON.stringify([view.width, view.height, view.tile, view.x(0), view.y(0),
+      pixelRatio, this.assets.size, this.baseline, !!world, world?.two_route,
+      world?.bridge_powered, world?.shard_collected, world?.cell_collected, world?.exit_unlocked]);
+    if (!this.reduced.matches && this.motion.machineryActive()) this.sceneryKey = null;
+    else {
+      if (key === this.sceneryKey) return;
+      this.sceneryKey = key;
+    }
     const w = Math.round(view.width * pixelRatio), h = Math.round(view.height * pixelRatio);
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
     ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
@@ -547,7 +593,6 @@ export class Scene {
         img('floor', x((i - .5) * 256), top, count * tile, .36 * tile, '#ab895a');
       }
     };
-    const world = this.world;
     const prop = (key, position, elevation, width, height, color) => {
       img(key, x(position) - width * tile / 2, y(elevation) - height * tile, width * tile, height * tile, color);
     };
@@ -562,12 +607,14 @@ export class Scene {
           img('bridge', x(left), y(0), x(right) - x(left), tile * .25, '#99805b');
         }
         prop('motor-console', route.motor, 0, .53, .77, '#a46431');
+        this.motion.draw(ctx, view, name, route.motor, 0, powered === name, route.deck, this.reduced.matches);
         if (powered !== name || !world.shard_collected) prop('memory-shard', route.shard, high + 45, .34, .54, '#ba7014');
         const unlocked = powered === name && world.exit_unlocked;
         prop(unlocked ? 'exit-open' : 'exit-closed', route.exit, high, .86, 1.07, '#80745d');
       }
       if (relay && finite(relay.x)) {
         prop('motor-console', relay.x, high, .64, .85, '#a46431');
+        this.motion.draw(ctx, view, 'relay', relay.x, high, relay.opened, null, this.reduced.matches);
         ctx.fillStyle = relay.opened ? '#367d65' : '#a46431';
         ctx.fillRect(x(relay.x) - tile * .09, y(high) - tile, tile * .18, tile * .12);
       }
@@ -577,6 +624,8 @@ export class Scene {
       if (world) {
         if (world.bridge_powered) img('bridge', x(1152), y(0), tile * 3, tile * .25, '#99805b');
         prop('motor-console', 4 * 256, 0, .53, .77, '#a46431');
+        if (!this.baseline) this.motion.draw(ctx, view, 'span', 1024, 0, world.bridge_powered,
+          [1152, 1920], this.reduced.matches);
         if (!world.shard_collected) prop('memory-shard', 9 * 256, high + 45, .34, .54, '#ba7014');
         if (!world.cell_collected) prop('energy-cell', 10 * 256, high + 30, .31, .52, '#427780');
         prop(world.exit_unlocked ? 'exit-open' : 'exit-closed', 12 * 256, high, .86, 1.07, '#80745d');
@@ -590,9 +639,16 @@ export class Scene {
     const lastColumn = Math.floor(bounds.right), firstColumn = Math.ceil(bounds.left);
     const labelWidth = Math.max(ctx.measureText(String(firstColumn)).width, ctx.measureText(String(lastColumn)).width);
     const columnStep = Math.max(world?.two_route?.relay ? 2 : 1, Math.ceil((labelWidth + 8) / tile));
+    const poweredDeck = world?.two_route
+      ? world.two_route.routes[world.two_route.powered_route]?.deck
+      : world?.bridge_powered && !this.baseline && [1152, 1920];
     for (let col = Math.ceil(firstColumn / columnStep) * columnStep; col <= lastColumn; col += columnStep) {
       const raised = world?.two_route ? col <= 2 || col >= 10 : col > 7;
-      ctx.fillText(String(col), x(col * 256), y(raised ? high : 0) + tile * .37 + 9);
+      const underBracing = poweredDeck && col * 256 >= poweredDeck[0] && col * 256 <= poweredDeck[1];
+      // At an island gap the end column sits on both the raised face and
+      // the deck boundary. Keep its label below the lowest support.
+      const labelY = underBracing ? y(0) + tile * .57 : y(raised ? high : 0) + tile * .37;
+      ctx.fillText(String(col), x(col * 256), labelY + 9);
     }
   }
 
@@ -613,10 +669,12 @@ export class Scene {
     actor.mark.hidden = false;
     actor.mark.style.left = footX + 'px'; actor.mark.style.top = footY + 'px';
     Object.assign(actor.mark.dataset, {x: robot.x, y: robot.y, pose, authoritativePose: robot.pose, facing: robot.facing});
-    const attention = action === 'idle' ? this.attention(role, robot) :
+    const clip = this.momentum && this.assets.has(slug + '-motion') && this.motion.frame(role, this.reduced.matches);
+    actor.mark.dataset.motion = clip?.pose || pose;
+    const attention = !clip && action === 'idle' ? this.attention(role, robot) :
       {direction: robot.facing < 0 ? -1 : 1, target: 'forward'};
     Object.assign(actor.mark.dataset, {attention: attention.target, gaze: attention.direction < 0 ? 'left' : 'right'});
-    const motion = !this.reduced.matches && action === 'idle';
+    const motion = !clip && !this.speechReplayPaused && !this.reduced.matches && action === 'idle';
     const offset = {SPECTRA: 0, PYRA: 1.8, FLUX: 3.6}[role];
     const wave = Math.sin(now / 760 + offset);
     const reactionElapsed = this.speechTime() - this.reactionStarted;
@@ -629,7 +687,7 @@ export class Scene {
     art.left = -size / 2 + 'px'; art.top = frameTop + 'px';
     actor.thought.style.left = size * .2 + 'px';
     actor.thought.style.top = (frameTop - 9) + 'px';
-    art.transform = 'scaleX(' + attention.direction + ') translateY(' +
+    if (!clip) art.transform = 'scaleX(' + attention.direction + ') translateY(' +
       (motion ? (-size * .012 * (1 + wave)) : 0) + 'px) rotate(' +
       (motion ? (wave * (role === 'PYRA' ? 1.5 : .8) + reaction) : 0) + 'deg)';
     const effect = actor.effect.style;
@@ -655,7 +713,12 @@ export class Scene {
         opacity: String(.3 + .3 * (1 + cycle)),
         transform: 'rotate(' + (cycle * (role === 'PYRA' ? 8 : 18)) + 'deg) scale(' + (1 + .15 * cycle) + ')'});
     }
-    if (atlas) {
+    if (clip) {
+      art.transform = 'scale(' + attention.direction + ',' + clip.scale + ')';
+      art.backgroundImage = 'url("' + this.assets.get(slug + '-motion').src + '")';
+      art.backgroundSize = size * 30 + 'px ' + size + 'px';
+      art.backgroundPosition = -clip.frame * size + 'px 0';
+    } else if (atlas) {
       const key = selected ? action : 'idle';
       let frame = selected && action === 'jump' ? JUMP_FRAME[pose] : 0;
       if (!this.reduced.matches && key !== 'jump') {
@@ -782,7 +845,8 @@ export class Scene {
     this.syncSpeechDock();
     const view = this.camera();
     if (!view) return;
-    scenery ||= !this.usesManualPan();
+    const animating = !this.reduced.matches && this.motion.active();
+    scenery ||= animating || !this.usesManualPan();
     if (scenery) this.drawScenery(view);
     if (!this.world) return;
     const now = this.clock.now();
@@ -793,11 +857,11 @@ export class Scene {
     this.placeThoughtBadges();
     if (!this.frame && !document.hidden && (!this.reduced.matches || this.cues.size)) {
       // This clock also runs during a frozen phase, replay, and a reconnect.
-      const next = Math.min(100, ...[...this.cues.values()].map(cue => cue.until - now));
+      const next = Math.min(animating ? 28 : 100, ...[...this.cues.values()].map(cue => cue.until - now));
       this.frame = setTimeout(() => {
         this.frame = 0;
         for (const [role, cue] of this.cues) if (this.clock.now() >= cue.until) this.cues.delete(role);
-        this.paint();
+        this.paint(animating);
       }, Math.max(16, next));
     }
   }

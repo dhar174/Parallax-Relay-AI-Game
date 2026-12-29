@@ -184,30 +184,36 @@ select **Seal SPECTRA plan**, **Seal PYRA plan**, and **Seal FLUX plan** in
 any order. The window starts once all three plans are sealed. Update the rows
 before sealing the next window.
 
-Each window allows up to four commands, eight action points, and 120 ticks.
-A RUN costs one point per 15 ticks rounded up, plus two points for a jump.
-A WAIT is free. JUMP, VENT, REROUTE, and COLLECT each cost two points and take
-one tick. The editor shows validation and points remaining.
+Each robot can seal 8 commands worth up to 12 action points in 120 ticks.
+WALK costs 1 point per started 30 ticks and RUN costs 1 per started 15.
+An optional jump adds 2. BRAKE and WAIT cost only time. EMERGENCY_STOP,
+JUMP, VENT, REROUTE and COLLECT each cost 2 points and take one tick.
+The editor shows slot, time and point totals.
+
+At full speed WAIT takes 16 ticks and 120 subunits to coast to rest.
+BRAKE 4 stops in 24 subunits. EMERGENCY_STOP stops immediately on ground.
+An unfilled plan causes controlled braking when supported. Slow to walking
+speed before operating a motor. Grounded pickups work at any speed.
 
 | Window | SPECTRA | PYRA | FLUX |
 |---|---|---|---|
-| 1 | RUN 80 | VENT, RUN 32 | REROUTE, RUN 48 |
-| 2 | RUN 36 with jump 0, WAIT 6, COLLECT | RUN 65 with jump 16 | RUN 52 with jump 0 |
-| 3 | RUN 44 | RUN 47 | RUN 28 |
+| 1 | RUN 82, BRAKE 4 | VENT, RUN 34, BRAKE 4 | REROUTE, RUN 50, BRAKE 4 |
+| 2 | RUN 35 with jump 0, BRAKE 4, COLLECT | RUN 67 with jump 16, BRAKE 4 | RUN 51 with jump 0, BRAKE 4 |
+| 3 | RUN 50, BRAKE 4 | RUN 49, BRAKE 4 | RUN 32, BRAKE 4 |
 
-With the default frozen discussion clock, the windows start on ticks 1, 121, and
-241. In the first window, VENT and REROUTE take effect before movement. In the
-second, SPECTRA collects the shard on tick 163 and PYRA lands on the far bank on
-tick 167. The exit unlocks when SPECTRA collects the shard. The team reaches the
-checkpoint on tick 281.
+With frozen decisions the windows start at ticks 1, 121 and 241. Venting
+and power resolve before the first movement. SPECTRA collects at tick 160,
+PYRA lands at tick 167 and the team reaches extraction at tick 286.
 
-To see a jump fail from the same starting position, start a fresh manual match
-and change only PYRA's second-window jump from 16 to 0. PYRA hits the raised
-face on tick 156 and lands on the deck on tick 159. The third window leaves
-PYRA below the far bank while the other two wait at extraction. To recover in
-window four, give SPECTRA and FLUX WAIT 1 and give PYRA RUN right for 80 ticks
-with jump offset 0. PYRA jumps from the lip, lands on the far bank, and reaches
-the checkpoint on tick 437.
+To see a failed approach, change PYRA's second jump from 16 to 0. PYRA
+lands on the deck at tick 159 and meets the raised face at tick 163.
+In window four, use WAIT 1 for SPECTRA and FLUX and give PYRA RUN right
+83 with jump 0 followed by BRAKE 4. The team finishes on tick 446.
+
+When watching a public recording, expand the recording picker to read
+diagnostics about missing contact details. A confirmed landing without
+an impact measurement uses the character's standard reaction. The stage
+never invents an unseen landing between two poses.
 
 ## Watch the paced turn-based fixture
 
@@ -348,10 +354,10 @@ headroom without injecting the historical delays. Use `--communication-rounds 2`
 to add a negotiation phase. The manual editor and HTTP fixture default to two
 rounds, with phase timeouts of 120 and five seconds respectively.
 
-Add `--clock continue` to an offline physics launch to compare continued gravity
+Add `--clock continue` to a fixed offline reactive, test or manual launch to compare gravity
 and contacts during discussion. Each role still uses one sample per window and
 all plans start on a shared tick. Use `--window-ticks`, `--windows`, and
-`--action-points` to vary the physics limits.
+`--action-points` to vary those limits within 120 ticks and 12 points.
 
 ## Try the two-route development room
 

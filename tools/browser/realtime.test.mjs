@@ -130,18 +130,18 @@ test('adaptive windows update the illustrated spectator and all three feeds', {t
   await page.locator('#start').click();
   await page.locator('#bridge').filter({hasText: 'Right powered'}).waitFor();
   await page.locator('#stage-viewport').screenshot({path: join(output, 'adaptive-motor-stage.png')});
-  await page.waitForFunction(() => Number(document.querySelector('#tick').textContent) >= 93);
+  await page.waitForFunction(() => Number(document.querySelector('#tick').textContent) >= 105);
   await page.locator('#stage-viewport').screenshot({path: join(output, 'adaptive-jump-stage.png')});
-  await page.waitForFunction(() => Number(document.querySelector('#tick').textContent) >= 114);
+  await page.waitForFunction(() => Number(document.querySelector('#tick').textContent) >= 126);
   await page.locator('#stage-viewport').screenshot({path: join(output, 'adaptive-landing-stage.png')});
   await page.locator('#result:visible').filter({hasText: 'Checkpoint complete'}).waitFor();
   const rows = await events(page);
   assert.deepEqual(rows.filter(e => e.kind === 'checkpoint').map(e => [e.action_ticks, e.finish]),
-    [[22, 'settled'], [7, 'settled'], [54, 'settled'], [46, 'victory']]);
-  assert.deepEqual(rows.filter(e => e.kind === 'window_started').map(e => e.sample_tick), [0, 22, 29, 83]);
+    [[28, 'settled'], [7, 'settled'], [60, 'settled'], [52, 'victory']]);
+  assert.deepEqual(rows.filter(e => e.kind === 'window_started').map(e => e.sample_tick), [0, 28, 35, 95]);
   assert.equal(rows.filter(e => e.event_kind === 'landing').length, 3);
-  assert.equal(await page.locator('#tick').textContent(), '129');
-  assert.equal(await page.locator('#ticks-saved').textContent(), '277 idle ticks skipped');
+  assert.equal(await page.locator('#tick').textContent(), '147');
+  assert.equal(await page.locator('#ticks-saved').textContent(), '265 idle ticks skipped');
   await page.screenshot({path: join(output, 'adaptive-finish.png')});
   const overlap = await page.evaluate(() => {
     const robots = [...document.querySelectorAll('.robot-art')].map(el => el.getBoundingClientRect());
@@ -153,7 +153,7 @@ test('adaptive windows update the illustrated spectator and all three feeds', {t
   assert.equal(overlap, false, 'Robot labels should leave the co-located team visible');
   await page.reload();
   await page.locator('#result:visible').waitFor();
-  assert.equal(await page.locator('#ticks-saved').textContent(), '277 idle ticks skipped');
+  assert.equal(await page.locator('#ticks-saved').textContent(), '265 idle ticks skipped');
   for (const role of ['SPECTRA', 'PYRA', 'FLUX']) {
     const response = page.waitForResponse(origin + 'api/feed/' + role + '/4');
     await page.locator('#sensor-select').selectOption(role);
@@ -2391,7 +2391,9 @@ test('R1 seeking within a real conversation announces only later lines', {timeou
 
 test('R4 replay pause holds queued DOM announcements and seek discards them', {timeout: 60000}, async t => {
   const recording = await genuinePublicRecording();
-  const rows = recording.rows.map(row => ({...row, wall_seconds: row.seq <= 50 ? row.seq / 1000 : 20}));
+  const closure = recording.rows.find(row => row.kind === 'phase_closed' && row.window === 2 && row.phase === 'broadcast');
+  assert.ok(closure);
+  const rows = recording.rows.map(row => ({...row, wall_seconds: row.seq <= closure.seq ? row.seq / 1000 : 20}));
   const origin = await server(t, 'reactive');
   const page = await pageFor(t, origin, {width: 1280, height: 850});
   await page.clock.install();
@@ -2429,7 +2431,7 @@ test('R4 replay pause holds queued DOM announcements and seek discards them', {t
   await page.evaluate(() => { window.rereviewAnnouncements = []; });
   await advanceReplayClock(page, 1200, 'seek clears old announcement queue');
   assert.equal(await page.evaluate(() => window.rereviewAnnouncements.length), 0);
-  const complete = rows.slice(0, 50);
+  const complete = rows.filter(row => row.seq <= closure.seq);
   await page.locator('#replay-file').setInputFiles({name: 'complete-public.jsonl', mimeType: 'application/x-ndjson',
     buffer: Buffer.from(complete.map(JSON.stringify).join('\n'))});
   await page.evaluate(() => { window.rereviewAnnouncements = []; });
@@ -2450,32 +2452,36 @@ test('R5 stale readiness and closure do not alter the real window-two display', 
   const origin = await server(t, 'reactive');
   const page = await pageFor(t, origin, {width: 1280, height: 850});
   const info = await page.evaluate(async () => (await (await fetch('/api/status')).json()));
-  const rows = recording.rows.slice(0, 43).map(row => ({...row, run_id: info.run_id}));
+  const open = recording.rows.findIndex(e => e.kind === 'phase_open' && e.window === 2 && e.phase === 'broadcast');
+  assert.ok(open > 0);
+  const sample = recording.rows[open].tick;
+  assert.ok(sample > 0);
+  const rows = recording.rows.slice(0, open + 1).map(row => ({...row, run_id: info.run_id}));
   await page.route('**/api/events?after=*', route => {
     const after = Number(new URL(route.request().url()).searchParams.get('after'));
     return route.fulfill({json: {run_id: info.run_id, cursor: rows.length, has_more: false,
       events: rows.filter(row => row.seq > after)}});
   });
   await page.reload();
-  await page.locator('#journal-seq').filter({hasText: /^43$/}).waitFor();
+  await page.locator('#journal-seq').filter({hasText: new RegExp('^' + rows.length + '$')}).waitFor();
   const snapshot = () => page.evaluate(() => ({tick: document.querySelector('#tick').textContent,
     stage: document.querySelector('#stage').dataset.tick, phase: document.querySelector('#phase').textContent,
     readiness: document.querySelector('#stage-readiness').textContent,
     announcement: document.querySelector('#announcements').textContent,
     manualHidden: document.querySelector('#manual').hidden}));
   const before = await snapshot();
-  assert.equal(before.tick, '50'); assert.equal(before.stage, '50');
+  assert.equal(before.tick, String(sample)); assert.equal(before.stage, String(sample));
   for (const kind of ['ready', 'phase_closed']) {
     rows.push({run_id: info.run_id, seq: rows.length + 1, kind, window: 1, tick: 0, phase: 'broadcast',
       ...(kind === 'ready' ? {role: 'FLUX', disposition: 'fallback'} : {})});
     await page.locator('#journal-seq').filter({hasText: new RegExp('^' + rows.length + '$')}).waitFor();
     assert.deepEqual(await snapshot(), before, `Rejected stale ${kind} must not change presentation`);
   }
-  rows.push({...recording.rows[43], run_id: info.run_id, seq: rows.length + 1});
+  rows.push({...recording.rows[open + 1], run_id: info.run_id, seq: rows.length + 1});
   await page.locator('#journal-seq').filter({hasText: new RegExp('^' + rows.length + '$')}).waitFor();
   assert.equal(await page.locator('[data-ready="SPECTRA"]').getAttribute('data-state'), 'ready');
-  const nextState = recording.rows.findIndex(row => row.kind === 'state' && row.tick > 50);
-  for (const event of recording.rows.slice(44, nextState + 1)) {
+  const nextState = recording.rows.findIndex(row => row.kind === 'state' && row.tick > sample);
+  for (const event of recording.rows.slice(open + 2, nextState + 1)) {
     rows.push({...event, run_id: info.run_id, seq: rows.length + 1});
   }
   await page.locator('#journal-seq').filter({hasText: new RegExp('^' + rows.length + '$')}).waitFor();
@@ -2731,3 +2737,150 @@ test('Follow-up 3 natural EOF announces only newly encountered released dialogue
     afterSeekDeliveredSequences: [group[1].seq], alreadyClosedDeliveries: 1,
   }, null, 2));
 });
+
+
+test('Phase 3 manual budget, released movement, sparse replay and invalid replacement', {timeout: 45000}, async t => {
+  const origin = await server(t, 'manual');
+  const page = await pageFor(t, origin, {width: 1280, height: 850});
+  await page.locator('#start').click();
+  const editor = role => page.locator('[data-editor="' + role + '"]');
+  const spectra = editor('SPECTRA');
+  await spectra.locator('[data-submit]:enabled').waitFor();
+  const plan = [{kind:'RUN', direction:1, ticks:60, jump:10}, {kind:'WALK', direction:1, ticks:30},
+    {kind:'VENT'}, {kind:'COLLECT'}, {kind:'WALK', direction:-1, ticks:15},
+    {kind:'WAIT', ticks:5}, {kind:'BRAKE', ticks:5}, {kind:'WAIT', ticks:3}];
+  await configure(spectra, plan);
+  assert.equal(await spectra.locator('[data-add]').isDisabled(), true);
+  assert.match(await spectra.locator('[data-points]').textContent(), /8.8 slots .*0 AP remaining .*120.120 ticks/);
+  await configure(editor('PYRA'), [{kind:'VENT'}, {kind:'WALK', direction:1, ticks:18}, {kind:'EMERGENCY_STOP'}]);
+  await configure(editor('FLUX'), [{kind:'REROUTE'}, {kind:'RUN', direction:1, ticks:20}, {kind:'BRAKE', ticks:4}]);
+  await page.evaluate(() => {
+    window.gaits = new Set();
+    for (const robot of document.querySelectorAll('[data-robot]')) {
+      new MutationObserver(() => window.gaits.add(robot.dataset.motion))
+        .observe(robot, {attributes:true, attributeFilter:['data-motion']});
+    }
+  });
+  for (const role of ['SPECTRA', 'PYRA', 'FLUX']) await editor(role).locator('[data-submit]').click();
+  await page.waitForFunction(() => document.querySelector('#stage').dataset.tick === '120');
+  const rows = await events(page);
+  const start = rows.find(row => row.kind === 'window_started');
+  assert.equal(start.plans.SPECTRA.length, 8);
+  assert.equal(start.plans.PYRA.at(-1).kind, 'EMERGENCY_STOP');
+  const gaits = await page.evaluate(() => [...window.gaits]);
+  for (const name of ['run','walk','brake']) assert.ok(gaits.includes(name), JSON.stringify(gaits));
+  assert.match(await page.locator('#released-plans').textContent(), /Emergency stop/);
+  await page.locator('.recording-picker summary').click();
+  const load = events => page.locator('#replay-file').setInputFiles({name:'public.jsonl',
+    mimeType:'application/x-ndjson', buffer:Buffer.from(events.map(JSON.stringify).join('\n'))});
+  await load(rows);
+  await page.locator('#replay-feedback').filter({hasText:'Loaded public'}).waitFor();
+  const state = rows.filter(r => r.kind === 'state');
+  const air = state.find(r => !r.world.robots.SPECTRA.grounded);
+  const grounded = state.find(r => r.tick > air.tick && r.world.robots.SPECTRA.grounded &&
+    r.world.robots.SPECTRA.pose !== 'landing');
+  await load([rows[0], air, grounded]);
+  await page.locator('#transition-details:visible').waitFor();
+  assert.match(await page.locator('#transition-details').textContent(), /SPECTRA.*landing time/);
+  await page.locator('#replay-position').fill('3');
+  await page.locator('#replay-position').dispatchEvent('input');
+  assert.equal(await page.locator('#stage').getAttribute('data-tick'), String(grounded.tick));
+  await load([{...rows[0], max_commands:99}, air]);
+  await page.locator('#replay-feedback').filter({hasText:'Invalid'}).waitFor();
+  assert.equal(await page.locator('#stage').getAttribute('data-tick'), String(grounded.tick));
+  await writeFile(join(output,'phase-3-dom.json'), JSON.stringify({gaits, air:air.tick, grounded:grounded.tick}));
+});
+
+function reviewLandingRecording(sparse, reverse = false) {
+  const roles = ['SPECTRA', 'PYRA', 'FLUX'];
+  const movement = {version: 'momentum-v1', walk: 8, run: 16, acceleration: 2, coast: 1, braking: 4, air_control: 1};
+  const pose = (index, tick, grounded, vy, kind) =>
+    ({x: 256 + index * 360 + (tick - 9) * 16, y: grounded ? 0 : 10,
+      vx: 16, vy, facing: 1, grounded, pose: kind, motion: 'RUN'});
+  const state = (tick, wall_seconds, grounded, vy, kind) =>
+    ({kind: 'state', tick, wall_seconds, world: {tick, robots: Object.fromEntries(
+      roles.map((role, index) => [role, pose(index, tick, grounded, vy, kind)]))}});
+  const rows = [
+    {kind: 'match', tick: 0, wall_seconds: 0, mode: 'reactive', room: 'Raised Span',
+      movement, max_commands: 8, action_points: 12, window_ticks: 120},
+    ...(reverse ? [{kind: 'window_started', tick: 1, start_tick: 1, wall_seconds: .05,
+      plans: {SPECTRA: [{kind: 'RUN', ticks: 10, direction: 1, jump_at: 0},
+        {kind: 'RUN', ticks: 12, direction: -1, jump_at: null}]}}] : []),
+    state(9, .1, false, -13, 'descent'),
+    ...(sparse ? [] : [state(10, .25, true, 0, 'landing')]),
+    ...roles.map((role, index) => ({kind: 'consequence', event_kind: 'landing', role, text: role + ' landed.',
+      ...pose(index, 10, true, 0, 'landing'), impact: 14, tick: 10, wall_seconds: .25})),
+    state(13, .3, true, 0, 'walk'),
+    state(50, 1, true, 0, 'walk'),
+  ];
+  if (reverse) Object.assign(rows.at(-2).world.robots.SPECTRA, {x: 308, vx: 10});
+  return rows.map((row, index) => JSON.stringify({...row, seq: index + 1, window: 0, run_id: 'phase-3-landing-review'}))
+    .join('\n');
+}
+
+for (const [name, sparse, reverse] of [
+  ['keeps recovery during the same run', false, false],
+  ['uses confirmed sparse landings', true, false],
+  ['interrupts landing for a new run of the same kind', false, true],
+]) {
+  test('Phase 3 review replay ' + name,
+    {timeout: 25000}, async t => {
+      const origin = await server(t, 'reactive');
+      const page = await pageFor(t, origin, {width: 1280, height: 850});
+      await page.locator('#connection').filter({hasText: /^Connected$/}).waitFor();
+      const start = new Date('2026-01-01T00:00:00Z');
+      await page.clock.install({time: start});
+      await page.clock.pauseAt(new Date(+start + 1000));
+      await page.locator('.recording-picker summary').click();
+      const recording = reviewLandingRecording(sparse, reverse);
+      await page.locator('#replay-file').setInputFiles({
+        name: sparse ? 'sparse-landing.jsonl' : 'sampled-landing.jsonl',
+        mimeType: 'application/x-ndjson', buffer: Buffer.from(recording),
+      });
+      await page.locator('#replay-feedback').filter({hasText: 'Loaded public'}).waitFor();
+      await page.evaluate(async () => {
+        await Promise.all(['spectra', 'pyra', 'flux'].map(role => {
+          const image = new Image();
+          image.src = '/art/animations/sheets/' + role + '-motion.png';
+          return image.decode();
+        }));
+      });
+      const reading = () => page.locator('[data-robot]').evaluateAll(robots =>
+        Object.fromEntries(robots.map(robot => [robot.dataset.robot, {pose: robot.dataset.motion,
+          x: Number(robot.dataset.x), y: Number(robot.dataset.y)}])));
+      await page.getByRole('button', {name: 'Play recording'}).click();
+      await advanceReplayClock(page, 268, 'impact');
+      const impact = await reading();
+      for (const [index, role] of ['SPECTRA', 'PYRA', 'FLUX'].entries()) {
+        assert.deepEqual(impact[role], {pose: 'land', x: 272 + index * 360, y: 0});
+      }
+      await advanceReplayClock(page, 58, 'moving after impact');
+      const moving = await reading();
+      assert.equal(await page.locator('#stage').getAttribute('data-tick'), '13');
+      if (reverse) {
+        assert.deepEqual(moving.SPECTRA, {pose: 'run', x: 308, y: 0});
+        assert.equal(await page.locator('[data-robot=SPECTRA]').getAttribute('data-facing'), '1');
+        assert.equal(moving.PYRA.pose, 'land');
+        assert.equal(moving.FLUX.pose, 'land');
+        await writeFile(join(output, 'phase-3-review-run-boundary.json'), JSON.stringify({impact, moving}, null, 2));
+        return;
+      }
+      assert.ok(Object.values(moving).every(robot => robot.pose === 'land'), JSON.stringify(moving));
+      await page.getByRole('button', {name: 'Pause recording'}).click();
+      await advanceReplayClock(page, 1000, 'paused on landing');
+      assert.deepEqual(await reading(), moving);
+      await page.getByRole('button', {name: 'Play recording'}).click();
+      await advanceReplayClock(page, 86, 'landing recovery');
+      const recovery = await reading();
+      assert.ok(Object.values(recovery).every(robot => robot.pose === 'recover'), JSON.stringify(recovery));
+      const name = sparse ? 'phase-3-review-sparse' : 'phase-3-review-running';
+      await page.locator('#stage-viewport').screenshot({path: join(output, name + '.png')});
+      await advanceReplayClock(page, 220, 'end of recovery');
+      const resumed = await reading();
+      assert.ok(Object.values(resumed).every(robot => robot.pose === 'run'), JSON.stringify(resumed));
+      await page.locator('#replay-position').fill(sparse ? '5' : '6');
+      await page.locator('#replay-position').dispatchEvent('input');
+      assert.ok(Object.values(await reading()).every(robot => robot.pose === 'run'), 'Historical landing stays quiet');
+      await writeFile(join(output, name + '.json'), JSON.stringify({impact, moving, recovery, resumed}, null, 2));
+    });
+}

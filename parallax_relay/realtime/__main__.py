@@ -136,6 +136,8 @@ def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *,
 
 def _offline_settings(mode, *, trial=None, discussion=None, overrides=None):
     defaults = Settings.offline('reactive' if trial else mode).model_dump()
+    if mode != 'baseline':
+        defaults.update(momentum=True, max_commands=8, action_points=12)
     if trial:
         defaults['max_windows'] = RELAY_WINDOWS if trial.relay_walk else (10 if trial.extended_walk else 5)
     if discussion:

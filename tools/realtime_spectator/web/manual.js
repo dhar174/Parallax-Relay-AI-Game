@@ -69,10 +69,20 @@ export class Manual {
 
   configure(mode, settings) {
     document.querySelector('#manual').hidden = mode !== 'manual';
+    const momentum = settings.movement?.version === 'momentum-v1';
+    this.limits = {action_points: 8, window_ticks: 120, max_commands: 4};
     for (const key of Object.keys(this.limits)) {
       if (Number.isSafeInteger(settings[key]) && settings[key] > 0) this.limits[key] = settings[key];
     }
-    document.querySelector('#limits').textContent = this.limits.action_points + ' AP per robot · ' + this.limits.window_ticks + ' ticks';
+    if (Boolean(this.momentum) !== momentum) {
+      this.momentum = momentum;
+      for (const editor of this.roles.values()) {
+        editor.list.replaceChildren();
+        this.addRow(editor);
+      }
+    }
+    document.querySelector('#motion-help').hidden = !momentum;
+    document.querySelector('#limits').textContent = this.limits.max_commands + ' commands · ' + this.limits.action_points + ' AP per robot · ' + this.limits.window_ticks + ' ticks';
     this.refresh();
   }
 
@@ -80,7 +90,8 @@ export class Manual {
     if (editor.list.children.length >= this.limits.max_commands) return;
     const row = element('div', editor.list);
     row.className = 'command';
-    const kind = field(row, 'Command', 'kind', KINDS.map(k => [k, k]));
+    const choices = this.momentum ? [...KINDS, 'WALK', 'BRAKE', 'EMERGENCY_STOP'] : KINDS;
+    const kind = field(row, 'Command', 'kind', choices.map(k => [k, k]));
     const direction = field(row, 'Direction', 'direction', [['1', 'Right'], ['-1', 'Left']]);
     const ticks = field(row, 'Duration (ticks)', 'ticks');
     const jump = field(row, 'Jump at tick', 'jump');
@@ -88,7 +99,7 @@ export class Manual {
     const remove = button(row, 'Remove command', 'remove');
     remove.className = 'remove';
     const fields = () => {
-      const run = kind.value === 'RUN', wait = kind.value === 'WAIT';
+      const run = ['RUN', 'WALK'].includes(kind.value), wait = ['WAIT', 'BRAKE'].includes(kind.value);
       direction.parentElement.hidden = jump.parentElement.hidden = !run;
       ticks.parentElement.hidden = !run && !wait;
       ticks.value = run ? '15' : wait ? '1' : '';
@@ -113,7 +124,7 @@ export class Manual {
     let cost = 0, duration = 0, error = '';
     const rows = [...editor.list.children];
     for (const [i, row] of rows.entries()) {
-      const kind = row.querySelector('[data-kind]').value, run = kind === 'RUN', wait = kind === 'WAIT';
+      const kind = row.querySelector('[data-kind]').value, run = ['RUN', 'WALK'].includes(kind), wait = ['WAIT', 'BRAKE'].includes(kind);
       const ticksInput = row.querySelector('[data-ticks]'), jumpInput = row.querySelector('[data-jump]');
       const ticks = run || wait ? integer(ticksInput) : null;
       const direction = run ? Number(row.querySelector('[data-direction]').value) : null;
@@ -127,7 +138,7 @@ export class Manual {
       if (!validTicks && !error) error = 'Command ' + (i + 1) + ': use a whole duration from 1 to ' + (run ? 90 : 120) + ' ticks.';
       if (!validJump && !error) error = 'Command ' + (i + 1) + ': use a jump offset from 0 to duration minus one, or leave it empty.';
       if (validTicks) duration += ticks ?? 1;
-      if (run && validTicks) cost += Math.ceil(ticks / 15) + (jump === null ? 0 : 2);
+      if (run && validTicks) cost += Math.ceil(ticks / (kind === 'WALK' ? 30 : 15)) + (jump === null ? 0 : 2);
       else if (!wait && !run) cost += 2;
       actions.push({kind, direction, ticks, jump_at: jump});
     }
@@ -144,7 +155,7 @@ export class Manual {
 
   update(editor) {
     const {cost, duration, error} = this.read(editor);
-    editor.points.textContent = (this.limits.action_points - cost) + ' AP remaining · ' + duration + '/' + this.limits.window_ticks + ' ticks' + (error ? ' · ' + error : '');
+    editor.points.textContent = editor.list.children.length + '/' + this.limits.max_commands + ' slots · ' + (this.limits.action_points - cost) + ' AP remaining · ' + duration + '/' + this.limits.window_ticks + ' ticks' + (error ? ' · ' + error : '');
     editor.points.classList.toggle('invalid', Boolean(error));
     const locked = !editor.slot || editor.sealed || editor.sending;
     for (const field of editor.list.querySelectorAll('input,select,button')) field.disabled = locked;

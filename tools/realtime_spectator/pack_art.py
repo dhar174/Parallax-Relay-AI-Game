@@ -253,6 +253,115 @@ def gif(frames, durations):
                    duration=durations, loop=0, disposal=2, optimize=False)
 
 
+# Spectator-only linkage dimensions in pixels, measured on each original idle master.
+# Each role has its own shoulders, hips, ankle armor, stride, lean and suspension.
+RIGS = {
+    "spectra": ((103, 145, 83, 179), (155, 146, 176, 180), (113, 148, 187), 209, 129, 26, 9, 13),
+    "pyra": ((84, 156, 65, 184), (170, 151, 190, 184), (104, 158, 199), 210, 132, 31, 12, 16),
+    "flux": ((110, 155, 95, 187), (155, 156, 169, 187), (115, 146, 199), 213, 131, 21, 6, 9),
+}
+
+
+def movement_frames(role, source):
+    """Articulate each planted boot, suspension linkage and arm around the original shell."""
+    near, far, (left, right, hip), ankle, split, reach, lean, travel = RIGS[role]
+    arm_masks = []
+    for side, (x, y, hand, _) in zip((-1, 1), (near, far)):
+        edge = 128 + side * 128
+        arm_masks.append(polygon_mask(source.size, [
+            (edge, y - 12), (x + side * 9, y - 12), (x - side * 6, y - 4),
+            (x - side * 5, y + 9), (hand - side * 14, y + 20),
+            (hand - side * 14, 210), (edge, 210)]))
+    shell = masked(source, ImageChops.invert(ImageChops.lighter(*arm_masks)))
+    shell = masked(shell, polygon_mask(source.size, [(0, 0), (256, 0), (256, hip + 5), (0, hip + 5)]))
+    boots = []
+    for a, b in ((0, split), (split, 256)):
+        boot = masked(source, polygon_mask(source.size, [(a, ankle), (b, ankle), (b, 255), (a, 255)]))
+        boots.append(boot)
+
+    def pose(tilt, compression, swing, step, near_lift=0, far_lift=0):
+        canvas = Image.new("RGBA", source.size)
+        drop = round(compression * travel)
+        angle = -tilt * lean
+        def pivot(x, y):
+            rad = math.radians(-angle)
+            return (round(128 + (x-128)*math.cos(rad) - (y-hip)*math.sin(rad)),
+                    round(hip + drop + (x-128)*math.sin(rad) + (y-hip)*math.cos(rad)))
+        def rotate(part, degrees, center):
+            return part.rotate(degrees, center=center, resample=Image.Resampling.BICUBIC)
+        def arm(index, spec, direction):
+            x, y = spec[:2]
+            sx, sy = pivot(x, y)
+            part = rotate(masked(source, arm_masks[index]), direction * swing * reach * .84, (x, y))
+            canvas.alpha_composite(part, (sx-x, sy-y))
+            if index == 0:
+                cap = ImageDraw.Draw(canvas)
+                radius = 10 if role == "pyra" else 8
+                for r, color in ((radius, "#292631"), (radius-2, "#c9b291"), (radius-4, "#645951"),
+                                 (radius-6, "#f3d6b2")):
+                    cap.ellipse((sx-r, sy-r, sx+r, sy+r), fill=color)
+        arm(1, far, 1)
+        for i, (offset, lift, joint) in enumerate(((step, far_lift, right), (-step, near_lift, left))):
+            boot = boots[1-i]
+            a, _, b, bottom = boot.getchannel("A").point(lambda v: 255 if v >= 128 else 0).getbbox()
+            sole = PIVOT[1] - round(lift)
+            dx = round(offset * reach)
+            if name_is_stride:
+                dx += (128 - (a+b)//2) + (5 if i == 0 else -5)
+            hx, hy = pivot(joint, hip)
+            end = ((a+b)//2 + dx - 3, sole - (bottom-ankle) + 7)
+            knee = ((hx + end[0])//2 + round(4 + max(compression, 0)*9 + lift*.30), (hy + end[1])//2)
+            pen = ImageDraw.Draw(canvas)
+            for width, color in ((14, "#252431"), (10, "#494954"), (4, "#858586")):
+                pen.line(((hx, hy-7), knee, end), fill=color, width=width, joint="curve")
+            canvas.alpha_composite(boot, (dx, sole-bottom))
+        canvas.alpha_composite(rotate(shell, angle, (128, hip)), (0, drop))
+        arm(0, near, -1)
+        return canvas
+
+    name_is_stride = True
+    for gait, scale in (("walk", .56), ("run", 1)):
+        for index in range(8):
+            phase = index * math.pi / 4
+            stride = math.cos(phase) * scale * 1.3
+            lift = math.sin(phase) * scale * travel * 1.32
+            yield f"{gait}-{index}", pose(.75*scale, math.cos(phase*2)*.23, -stride,
+                                          -stride, max(0, -lift), max(0, lift))
+    name_is_stride = False
+    for name, spec in {
+        "start": (1, .36, .7, .45), "coast": (.25, .14, .15, .34),
+        "turn": (-.78, .46, -.55, .52), "brake": (-.72, .32, .55, .6),
+        "stop": (-1, .83, 1, .76), "blocked": (-.52, .45, -.9, .35),
+        "push": (.9, .4, -.75, .22), "gather": (.68, .89, .71, .24),
+        "launch": (.85, -.38, -.86, .4, 0, 9), "rise": (.47, -.17, -.8, .55, 17, 6),
+        "apex": (.14, .15, .7, .54, 19, 16), "drop": (-.35, 0, 1, .52, 6, 9),
+        "land": (.53, 1, .91, .46), "recover": (.27, .48, .38, .26),
+    }.items():
+        yield name, pose(*spec)
+
+
+def pack_movement(check):
+    records = []
+    for role in ROLES:
+        ref = f"frames/{role}-idle/01.png"
+        poses = dict(movement_frames(role, read_rgba(ANIMATIONS / ref)))
+        atlas = Image.new("RGBA", (CELL * len(poses), CELL))
+        paths = []
+        for index, (name, frame) in enumerate(poses.items()):
+            path = f"frames/{role}-motion/{name}.png"
+            output(ANIMATIONS / path, encoded(frame, "PNG"), check)
+            paths.append(path)
+            atlas.paste(frame, (CELL * index, 0))
+        sheet = f"sheets/{role}-motion.png"
+        preview = f"previews/{role}-motion.gif"
+        output(ANIMATIONS / sheet, encoded(atlas, "PNG"), check)
+        output(ANIMATIONS / preview, gif(list(poses.values()), [110]*16 + [220]*14), check)
+        records.append(dict(role=role.upper(), source=ref, source_sha256=sha256(ANIMATIONS / ref),
+                            nominal_anchor=list(PIVOT), frame_size=[CELL, CELL], frames=paths,
+                            poses=list(poses), sheet=sheet, preview=preview))
+    return records
+
+
 def pack(check=False):
     registration = json.loads((ANIMATIONS / "registration.json").read_text(encoding="utf-8"))
     corrections = json.loads((ANIMATIONS / "hand-corrections.json").read_text(encoding="utf-8"))
@@ -332,7 +441,7 @@ def pack(check=False):
                                     "Takeoff and landing list contact alignment; flight has null contacts.",
                 "jump_triggers": {"takeoff": "accepted jump impulse", "ascent": "positive up velocity",
                                   "descent": "apex or downward velocity", "landing": "new support contact"},
-                "animations": records}
+                "animations": records, "spectator_motion": pack_movement(check)}
     payload = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
     output(ANIMATIONS / "manifest.json", payload, check)
 
@@ -342,7 +451,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="compare without writing files")
     args = parser.parse_args()
     pack(args.check)
-    print(f"{'Checked' if args.check else 'Packed'} 9 clips, 42 frames, 9 GIFs and 6 contact sheets.")
+    print(f"{'Checked' if args.check else 'Packed'} 12 clips, 132 frames, 12 GIFs and 6 contact sheets.")
 
 
 if __name__ == "__main__":

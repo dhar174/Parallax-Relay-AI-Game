@@ -118,6 +118,41 @@ def _ceil(numerator, denominator):
     return -(-numerator // denominator)
 
 
+def _approach(actions, hud):
+    """Schedule a controlled stop from the sampled motion, using only public rates."""
+    motion = hud['movement']
+    if not motion.get('braking'):
+        return actions
+    ticks_left = hud['limits']['window_ticks']
+    # Reserve interaction and jump costs before adding acceleration ticks.
+    drive_points = hud['limits']['action_points'] - 2 * sum(
+        action['kind'] not in ('RUN', 'WAIT', 'BRAKE') or action['jump_at'] is not None
+        for action in actions)
+    result = []
+    for action in actions:
+        if action['kind'] != 'RUN':
+            if ticks_left:
+                result.append(action)
+                ticks_left -= action['ticks'] or 1
+            continue
+        # Compensate for the acceleration ramp, less the final brake travel.
+        top, accel, brake = motion['run'], motion['acceleration'], motion['braking']
+        ramp = sum(range(top - accel, 0, -accel))
+        stopping = sum(range(top - brake, 0, -brake))
+        extra = round((ramp - stopping) / top)
+        duration = min(action['ticks'] + extra, 90, ticks_left, drive_points * 15)
+        drive_points -= _ceil(duration, 15)
+        if duration < 1:
+            break
+        result.append(dict(action, ticks=duration))
+        ticks_left -= duration
+        if ticks_left:
+            length = min(ticks_left, _ceil(top, brake))
+            result.append(_command('BRAKE', ticks=length))
+            ticks_left -= length
+    return result
+
+
 def _run(hud, target, available_points, available_ticks):
     """Aim the apex at the raised face using the observed foot position and terrain."""
     if target is None:
@@ -256,6 +291,7 @@ class ReactiveAgent:
         hud = request.observation.hud
         reading = _read_sensor(request.observation, hud)
         actions = _crossing_plan(hud, reading) if reading.deck else _motor_plan(request, hud, reading)
+        actions = _approach(actions, hud)
         body = {'request_id': request.request_id, 'window': request.window}
         if request.phase == 'commit':
             body.update(actions=actions or [_command('WAIT', ticks=1)], notes='')

@@ -13,6 +13,14 @@ temporary output directories; it returns 1 on a failed CLI or unexpected result.
 
 ## Real-time development demo
 
+The room picker and direct offline physics CLI use `momentum-v1`. Try
+`python -m parallax_relay.realtime --offline manual --spectate` to compare
+coasting, braking and an emergency stop. For an offline recording, pass a
+fresh `--out` directory and check it with
+`python -m parallax_relay.realtime --verify-record DIRECTORY`. Open only
+the public events file in the viewer. Existing named profiles retain their
+original rules and limits.
+
 Use the [real-time demo guide](REALTIME_DEMO.md) for the loopback spectator,
 manual and reactive controls, and record verification. To inspect the proposed
 paid run configuration locally, use:

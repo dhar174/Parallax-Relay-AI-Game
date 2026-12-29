@@ -25,7 +25,7 @@ class Settlement:
         self.required = {Policy.FIXED: None, Policy.IMMEDIATE: 0,
                          Policy.SHORT: 6, Policy.LONG: 12}[policy]
         # Honor even trailing explicit waits. Only the engine's implicit padding is disposable.
-        self.end = max(sum(c['ticks'] if c['kind'] in ('WAIT', 'RUN') else 1
+        self.end = max(sum(physics.duration(c)
                            for c in programs[r]) for r in ROLES)
         self.start = world.tick
         self.initial = _positions(world)

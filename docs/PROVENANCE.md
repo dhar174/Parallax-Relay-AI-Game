@@ -7,6 +7,24 @@ it includes room/objective identities and never belongs in a player request.
 
 ## Real-time development records
 
+New offline physics records bind the `momentum-v1` movement constants into
+the initial simulation record and the state hashes. The public match and
+status describe movement and effective limits. The private configuration
+keeps its contract version, schemas and settings. New momentum simulations
+also bind movement revision 2, which rejects the entire duration of a BRAKE
+started in flight. Earlier local momentum simulations without this revision
+replay using the original rule. Simulation verification
+selects the recorded dynamics before checking tick zero and rejects unknown
+constants. Older records without the field retain their original hashes.
+
+A public release separates `automatic_braking` roles from accepted plans and
+preserves their actual dispositions. The verifier executes the host-only
+`AUTO_BRAKE` instruction from the simulation journal. A landing can carry
+`impact` in subunits per tick before vertical velocity resets. This field
+and the public `motion` cue stay out of player feedback. A public replay
+renders samples without executing commands. Keep comparisons within one
+movement contract, even when the underlying room geometry is identical.
+
 The real-time launcher writes a versioned local journal with its own run ID and
 monotonic event sequence. `events.jsonl` contains the spectator projection,
 including dialogue, phase transitions and committed simulation samples.

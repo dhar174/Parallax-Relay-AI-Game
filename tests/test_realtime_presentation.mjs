@@ -187,3 +187,86 @@ test('R6 reports material disagreement between phase duration and wall anchors',
   tolerated[2].wall_seconds = 10.6;
   assert.match(replayTimeline(tolerated).warnings.join(' '), /inconsistent/i);
 });
+
+
+import {Motion} from '../tools/realtime_spectator/web/motion.js';
+import {missingTransitions} from '../tools/realtime_spectator/web/replay.js';
+
+test('momentum landing intensity, pause, interruption, historical samples and reduced motion', () => {
+  let now = 0;
+  const motion = new Motion({now: () => now});
+  for (const role of ['PYRA', 'FLUX', 'SPECTRA']) {
+    const robot = {x:0, vx:0, grounded:true, motion:'WAIT'};
+    motion.sample(role, robot, 10, false);
+    const compression = [4, 12, 26].map(impact => {
+      motion.contact({role, event_kind:'landing', impact}, {});
+      return motion.frame(role, false).scale;
+    });
+    assert.ok(compression[0] > compression[1] && compression[1] > compression[2]);
+    motion.pause(true);
+    now += 500;
+    assert.equal(motion.frame(role, false).scale, compression[2]);
+    assert.equal(motion.frame(role, true), null);
+    motion.pause(false);
+    motion.sample(role, {...robot, motion:'RUN', vx:2, x:2}, 11, false);
+    assert.equal(motion.frame(role, false).pose, 'start');
+    motion.sample(role, robot, 10, true);
+    assert.equal(motion.frame(role, false), null);
+  }
+});
+
+test('missing contact diagnostics exclude confirmed legacy landings and falls', () => {
+  const state = (tick, grounded) => ({kind:'state', tick, world:{robots:Object.fromEntries(
+    ['PYRA','FLUX','SPECTRA'].map(role => [role, {grounded}]))}});
+  const rows = [state(10, false), state(20, true),
+    {kind:'consequence', event_kind:'landing', role:'PYRA', tick:20},
+    {kind:'consequence', event_kind:'respawn', role:'FLUX', tick:20}];
+  assert.deepEqual(missingTransitions(rows), [{role:'SPECTRA', from:10, to:20}]);
+});
+
+test('momentum imports enforce declared rules, parameters, budget and measured contact bounds', () => {
+  const movement = {version:'momentum-v1', walk:8, run:16, acceleration:2, coast:1, braking:4, air_control:1};
+  const match = {kind:'match', mode:'reactive', movement, action_points:12, max_commands:8, window_ticks:120};
+  const walk = {kind:'WALK', direction:-1, ticks:30, jump_at:29};
+  const brake = {kind:'BRAKE', direction:null, ticks:5, jump_at:null};
+  const stop = {kind:'EMERGENCY_STOP', direction:null, ticks:null, jump_at:null};
+  const plan = actions => ({kind:'window_started', plans:{PYRA:actions}});
+  const land = {kind:'consequence', role:'PYRA', event_kind:'landing', impact:19};
+  const load = (...events) => readRecording(recording(events).map(JSON.stringify).join('\n'));
+  assert.equal(load(match, plan([walk, brake, stop]), land).length, 3);
+  for (const event of [plan([{...walk, direction:null}]), plan([{...brake, ticks:0}]),
+    plan([{...stop, direction:1}]), plan(Array(9).fill(brake)), plan(Array(7).fill(stop)),
+    plan(Array(5).fill(walk)), {...land, impact:-1}, {...land, impact:1.2}]) {
+    assert.throws(() => load(match, event));
+  }
+  assert.throws(() => load({...match, movement:{...movement, version:'unknown'}}));
+  assert.throws(() => load({kind:'match'}, plan([walk])));
+});
+
+test('a simultaneous side contact preserves the confirmed bank jump for all roles', () => {
+  for (const role of ['PYRA', 'SPECTRA', 'FLUX']) {
+    let time = 0;
+    const motion = new Motion({now: () => time});
+    motion.sample(role, {x: 576, grounded: false, vy: 19, vx: 0, motion: 'RUN'}, 1, false);
+    motion.contact({role, event_kind: 'takeoff'}, {});
+    motion.contact({role, event_kind: 'side_contact'}, {});
+    assert.equal(motion.frame(role, false).pose, 'gather');
+    time = 40;
+    assert.equal(motion.frame(role, false).pose, 'launch');
+    time = 100;
+    assert.equal(motion.frame(role, false).pose, 'rise');
+  }
+});
+
+test('new recordings reject contradictory fallback and out-of-contract physical fields', () => {
+  const movement = {version:'momentum-v1', walk:8, run:16, acceleration:2, coast:1, braking:4, air_control:1};
+  const match = {kind:'match', mode:'reactive', movement, action_points:12, max_commands:8, window_ticks:120};
+  const load = rows => readRecording(recording(rows).map(JSON.stringify).join('\n'));
+  const release = {kind:'window_started', plans:{PYRA:[]}, automatic_braking:['PYRA']};
+  const contact = {kind:'consequence', event_kind:'side_contact', role:'PYRA', surface:'right_bank'};
+  assert.equal(load([match, release, contact]).length, 3);
+  for (const bad of [{...release, automatic_braking:['PYRA','PYRA']},
+    {...contact, route:{}}, {...contact, surface:[]}, {...contact, vx:-17}, {...contact, vy:1.5},
+    {...contact, x:1e8}, {...contact, facing:0}]) assert.throws(() => load([match, bad]));
+  assert.throws(() => load([{...match, movement:{...movement, braking_override:true}}]));
+});

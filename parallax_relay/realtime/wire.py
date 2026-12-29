@@ -16,7 +16,9 @@ from .discussion import VOTES
 CONTRACT_VERSION = 'realtime-player-v4'
 PHASES = ('broadcast', 'negotiate', 'commit')
 ACTION_KINDS = ('RUN', 'JUMP', 'WAIT', 'VENT', 'REROUTE', 'COLLECT')
+MOTION_KINDS = (*ACTION_KINDS, 'WALK', 'BRAKE', 'EMERGENCY_STOP')
 MAX_COMMANDS = 4
+WALK_TICKS_PER_POINT = 30
 MAX_RUN_TICKS = 90
 MAX_WAIT_TICKS = 120
 RUN_TICKS_PER_POINT = 15
@@ -78,7 +80,7 @@ then all three robots must be grounded within exit_radius of that exit. A fall r
 you to your checkpoint and ends your commands for the window. Check the next HUD."""
 
 
-def _contract(two_route: bool, experiment=False, relay_walk=False) -> tuple[str, str]:
+def _contract(two_route: bool, experiment=False, relay_walk=False, momentum=False) -> tuple[str, str]:
     version, rules = (TWO_ROUTE_CONTRACT, TWO_ROUTE_RULES) if two_route else (CONTRACT_VERSION, REALTIME_RULES)
     if experiment:
         version += '-discussion-v1'
@@ -105,6 +107,22 @@ uses REROUTE. If the reading is cool enough and the approach is otherwise
 routine, vote continue. FLUX can REROUTE directly once the team assembles.
 After service, proceed to the raised exit.
 """
+    if momentum:
+        version += '-momentum-v1'
+        rules = rules.replace('Releasing drive stops horizontal motion.',
+                              'WAIT and unused ticks coast. Ground speed changes gradually.')
+        rules = rules.replace('WAIT or RUN toward it.', 'WAIT, BRAKE, WALK or RUN toward it and allow for coasting.')
+        rules += """
+WALK uses RUN parameters, costing one point per started 30 ticks plus two for a jump.
+BRAKE takes 1 to 120 ticks, no direction or jump and zero points. EMERGENCY_STOP
+takes one tick, all parameters null, two personal points and no team energy.
+Both require ground when the command starts. An airborne attempt consumes the command,
+including any ticks after landing. Ground acceleration approaches the target speed through
+zero on reversal.
+Jumping carries momentum. Air steering is limited and neutral flight preserves speed.
+Use the HUD movement rates in subunits per tick. brake_distance assumes flat open ground.
+Motors and relays require ground at walking speed or slower. Grounded pickups allow any speed.
+If no plan is accepted, the host brakes from release on supported ground until stopped."""
     return version, rules
 
 
@@ -129,7 +147,7 @@ class _Limits:
                     getattr(settings, 'max_commands', MAX_COMMANDS))
         if (type(limit.window_ticks) is not int or limit.window_ticks < 1
                 or type(limit.action_points) is not int or limit.action_points < 0
-                or type(limit.max_commands) is not int or not 1 <= limit.max_commands <= MAX_COMMANDS):
+                or type(limit.max_commands) is not int or not 1 <= limit.max_commands <= (8 if getattr(settings, "momentum", False) else MAX_COMMANDS)):
             raise ValueError('Invalid real-time action limits')
         return limit
 
@@ -143,7 +161,14 @@ def _nullable_integer(description: str) -> dict:
     return {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'description': description}
 
 
-def _action_schema() -> dict:
+def _action_schema(momentum=False) -> dict:
+    if momentum:
+        return _object_schema({
+            'kind': {'type': 'string', 'enum': list(MOTION_KINDS)},
+            'direction': _nullable_integer('WALK or RUN takes -1 or 1. Otherwise null.'),
+            'ticks': _nullable_integer('WALK or RUN 1–90, WAIT or BRAKE 1–120. Otherwise null.'),
+            'jump_at': _nullable_integer('Optional WALK or RUN offset 0 through ticks minus one. Otherwise null.'),
+        })
     return _object_schema({
         'kind': {'type': 'string', 'enum': list(ACTION_KINDS)},
         'direction': _nullable_integer('RUN direction is -1 or 1. Use null otherwise.'),
@@ -154,7 +179,7 @@ def _action_schema() -> dict:
     })
 
 
-def response_schema(phase: Phase, *, experiment=False) -> dict:
+def response_schema(phase: Phase, *, experiment=False, momentum=False) -> dict:
     """Provider JSON Schema. The host enforces length, identity, and game limits locally."""
     if phase not in PHASES:
         raise ValueError('Unknown real-time phase')
@@ -163,7 +188,7 @@ def response_schema(phase: Phase, *, experiment=False) -> dict:
         'window': {'type': 'integer', 'description': 'Echo the sampled one-based window.'},
     }
     if phase == 'commit':
-        properties['actions'] = {'type': 'array', 'items': _action_schema()}
+        properties['actions'] = {'type': 'array', 'items': _action_schema(momentum)}
         properties['notes'] = {'type': 'string', 'description': f'Private factual notes, at most {MAX_NOTES_CHARS} characters.'}
     else:
         properties['message'] = {'type': 'string', 'description': f'Public speech, at most {MAX_MESSAGE_CHARS} characters.'}
@@ -172,10 +197,10 @@ def response_schema(phase: Phase, *, experiment=False) -> dict:
     return _object_schema(properties)
 
 
-def contract_identity(*, two_route: bool = False, experiment=False, relay_walk=False) -> dict:
+def contract_identity(*, two_route: bool = False, experiment=False, relay_walk=False, momentum=False) -> dict:
     """Archive the public contract with digests of its UTF-8 text and canonical JSON schemas."""
-    version, rules = _contract(two_route, experiment, relay_walk)
-    schemas = {phase: response_schema(phase, experiment=experiment) for phase in PHASES}
+    version, rules = _contract(two_route, experiment, relay_walk, momentum)
+    schemas = {phase: response_schema(phase, experiment=experiment, momentum=momentum) for phase in PHASES}
     return {
         'version': version,
         'system_rules': rules,
@@ -184,12 +209,14 @@ def contract_identity(*, two_route: bool = False, experiment=False, relay_walk=F
         'response_schema_sha256_by_phase': {phase: canonical_hash(schema) for phase, schema in schemas.items()},
         'local_limits': {'max_reply_chars': MAX_REPLY_CHARS, 'max_notes_chars': MAX_NOTES_CHARS,
                          'max_message_chars': MAX_MESSAGE_CHARS, 'max_run_ticks': MAX_RUN_TICKS,
-                         'max_wait_ticks': MAX_WAIT_TICKS, 'max_commands': MAX_COMMANDS,
+                         'max_wait_ticks': MAX_WAIT_TICKS, 'max_commands': 8 if momentum else MAX_COMMANDS,
+                         **({'walk_ticks_per_point': WALK_TICKS_PER_POINT} if momentum else {}),
                          'run_ticks_per_point': RUN_TICKS_PER_POINT, 'action_cost': ACTION_COST},
     }
 
 
-PlanRejectionReason = Literal['unsupported_command', 'run_direction', 'run_ticks', 'jump_offset',
+PlanRejectionReason = Literal['unsupported_command', 'run_direction', 'run_ticks', 'walk_direction', 'walk_ticks',
+                              'brake_parameters', 'jump_offset',
                               'wait_parameters', 'unused_parameters', 'command_count', 'window_ticks',
                               'action_points']
 
@@ -220,29 +247,32 @@ def _text_fits(value: object, limit: int) -> bool:
     return all(not 0xd800 <= ord(character) <= 0xdfff for character in value)
 
 
-def _measure_command(action: dict, required_keys: set[str]) -> tuple[int, int]:
+def _measure_command(action: dict, required_keys: set[str], momentum=False) -> tuple[int, int]:
     if type(action) is not dict or action.keys() != required_keys or type(action['kind']) is not str:
         raise ReplyValidationError('invalid_json_schema')
     direction, ticks, jump = action['direction'], action['ticks'], action['jump_at']
     if any(value is not None and type(value) is not int for value in (direction, ticks, jump)):
         raise ReplyValidationError('invalid_json_schema')
     kind = action['kind']
-    if kind not in ACTION_KINDS:
+    if kind not in (MOTION_KINDS if momentum else ACTION_KINDS):
         raise ActionPlanError('unsupported_command', 'Choose a supported command.')
-    if kind == 'RUN':
+    if kind in ('RUN', 'WALK'):
         if direction not in (-1, 1):
-            raise ActionPlanError('run_direction', 'RUN needs a direction of -1 or 1.')
+            raise ActionPlanError('walk_direction' if kind == 'WALK' else 'run_direction',
+                                  f'{kind} needs a direction of -1 or 1.')
         if ticks is None or not 1 <= ticks <= MAX_RUN_TICKS:
-            raise ActionPlanError('run_ticks', f'RUN needs 1 through {MAX_RUN_TICKS} ticks.')
+            raise ActionPlanError('walk_ticks' if kind == 'WALK' else 'run_ticks',
+                                  f'{kind} needs 1 through {MAX_RUN_TICKS} ticks.')
         if jump is not None and not 0 <= jump < ticks:
             raise ActionPlanError('jump_offset',
-                                  'The RUN jump offset must be between zero and the last tick of the run.')
-        points = (ticks + RUN_TICKS_PER_POINT - 1) // RUN_TICKS_PER_POINT
+                                  f'The {kind} jump offset must be between zero and the last tick of the command.')
+        rate = WALK_TICKS_PER_POINT if kind == 'WALK' else RUN_TICKS_PER_POINT
+        points = (ticks + rate - 1) // rate
         return ticks, points + (ACTION_COST if jump is not None else 0)
-    if kind == 'WAIT':
+    if kind in ('WAIT', 'BRAKE'):
         if direction is not None or jump is not None or ticks is None or not 1 <= ticks <= MAX_WAIT_TICKS:
-            raise ActionPlanError('wait_parameters',
-                                  f'WAIT needs 1 through {MAX_WAIT_TICKS} ticks and null direction and jump_at.')
+            raise ActionPlanError('brake_parameters' if kind == 'BRAKE' else 'wait_parameters',
+                                  f'{kind} needs 1 through {MAX_WAIT_TICKS} ticks and null direction and jump_at.')
         return ticks, 0
     if direction is not None or ticks is not None or jump is not None:
         raise ActionPlanError('unused_parameters', f'{kind} requires null for direction, ticks and jump_at.')
@@ -260,7 +290,7 @@ def validate_actions(actions: list[dict], settings: PlanSettings) -> int:
     points = duration = 0
     required_keys = set(_action_schema()['required'])
     for action in actions:
-        ticks, cost = _measure_command(action, required_keys)
+        ticks, cost = _measure_command(action, required_keys, getattr(settings, 'momentum', False))
         duration += ticks
         points += cost
     if duration > limits.window_ticks:
@@ -278,7 +308,8 @@ def _reject_constant(value: str):
 
 def parse(raw_text: str, phase: Phase, window: int, request_id: str, settings: PlanSettings, *, experiment=False) -> dict:
     """Select and validate only the issued attempt. Exceptions never repeat model text."""
-    required_keys = response_schema(phase, experiment=experiment)['required']
+    momentum = getattr(settings, 'momentum', False)
+    required_keys = response_schema(phase, experiment=experiment, momentum=momentum)['required']
     if not isinstance(raw_text, str) or len(raw_text) > MAX_REPLY_CHARS:
         raise ReplyValidationError('response_size')
     try:
@@ -331,17 +362,17 @@ def _own_sample(hud: dict, role: str, window: int) -> bool:
             and type(hud.get('sample_tick')) is int and hud['sample_tick'] >= 0)
 
 
-def _history_json(records: Sequence[dict], role: str, window: int, *, compact=False) -> str:
+def _history_json(records: Sequence[dict], role: str, window: int, *, compact=False, momentum=False) -> str:
     history = []
     required_action_keys = set(_action_schema()['required'])
     for record in records:
         if (type(record) is not dict or record.keys() != {'window', 'observation', 'your_actions', 'public_messages'}
                 or type(record['window']) is not int or not 1 <= record['window'] < window
                 or not _own_sample(record['observation'], role, record['window'])
-                or type(record['your_actions']) is not list or len(record['your_actions']) > MAX_COMMANDS):
+                or type(record['your_actions']) is not list or len(record['your_actions']) > (8 if momentum else MAX_COMMANDS)):
             raise ValueError('Invalid role-local history')
         for action in record['your_actions']:
-            _measure_command(action, required_action_keys)
+            _measure_command(action, required_action_keys, momentum)
         messages = [_message_payload(_published_message(m, record['window'], 'commit'))
                     for m in record['public_messages']]
         hud = record['observation']
@@ -357,6 +388,7 @@ def _history_json(records: Sequence[dict], role: str, window: int, *, compact=Fa
 class RealtimeRequest(AgentRequest):
     request_id: str
     limits: _Limits
+    momentum: bool = False
     experiment: bool = False
     routine_exit: int | None = None
     public_votes: tuple[tuple[str, str], ...] = ()
@@ -369,10 +401,11 @@ class RealtimeRequest(AgentRequest):
     @property
     def contract(self) -> tuple[str, str]:
         hud = self.observation.hud
-        return _contract(hud.get('schema') == TWO_ROUTE_HUD, self.experiment, 'service_relay' in hud)
+        return _contract(hud.get('schema') in (TWO_ROUTE_HUD, 'two-route-hud-v3'), self.experiment,
+                         'service_relay' in hud, self.momentum)
 
     def wire_contract(self) -> tuple[str, dict]:
-        return self.contract[1], response_schema(self.phase, experiment=self.experiment)
+        return self.contract[1], response_schema(self.phase, experiment=self.experiment, momentum=self.momentum)
 
     def prompt_text(self) -> str:
         return json.dumps({
@@ -403,10 +436,12 @@ def make_request(observation: Observation, phase: Phase, messages: Sequence[Chat
     hud = observation.hud
     if not _own_sample(hud, observation.role, window):
         raise ValueError('Invalid real-time observation sample')
+    momentum = getattr(settings, 'momentum', False)
     return RealtimeRequest(
+        momentum=momentum,
         observation=observation, phase=phase,
         messages=tuple(_published_message(m, window, phase) for m in messages),
-        history_json=_history_json(history, observation.role, window, compact=compact), private_notes=notes,
+        history_json=_history_json(history, observation.role, window, compact=compact, momentum=momentum), private_notes=notes,
         experiment=experiment, routine_exit=routine_exit, public_votes=tuple(public_votes),
         request_id=request_id, limits=_Limits.from_settings(settings),
         previous_commit_rejection=previous_commit_rejection,

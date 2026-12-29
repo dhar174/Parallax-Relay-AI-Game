@@ -51,7 +51,11 @@ def _recent_consequences(events, role, sample_tick, *, surfaces=_SURFACES):
         text = _MOTION.get(kind) or _INTERACTION.get((role, kind))
         if kind == 'blocked':
             action = event.get('action')
-            if action in ('JUMP', 'COLLECT', 'VENT', 'REROUTE'):
+            if action in ('VENT', 'REROUTE') and event.get('reason') == 'speed_or_support':
+                text = f'Your {action} requires ground at walking speed or slower.'
+            elif action in ('BRAKE', 'EMERGENCY_STOP'):
+                text = f'Your {action} requires ground support.'
+            elif action in ('JUMP', 'COLLECT', 'VENT', 'REROUTE'):
                 text = f'Your {action} attempt was blocked.'
         if text is None:
             continue
@@ -161,5 +165,10 @@ def observe(world: physics.World, role: str, window: int, settings, *, consequen
         'mission': 'Power the bridge, recover the shard, and bring all three robots onto the '
                    'ground at the marked exit. Its lamp lights when the bridge and shard are ready.',
     }
+    if world.momentum:
+        hud['schema'] = 'realtime-hud-v3'
+        hud['movement'].update(physics.movement_hud(world.robots[role]))
+        hud.setdefault('limits', {}).update(window_ticks=settings.window_ticks, max_commands=settings.max_commands,
+                                            action_points=settings.action_points, walk_ticks_per_point=30)
     return Observation(role, window, json.dumps(hud, sort_keys=True, separators=(',', ':')),
                        _image(world, role, window))

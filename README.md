@@ -89,6 +89,11 @@ it. GitHub's file view displays source rather than running the viewer.
 
 ## Watch the local physics demo
 
+New offline games use momentum. Each robot has 8 commands and 12 personal
+action points for up to 120 ticks. Walk for positioning, run to cross the room
+and brake before operating machinery. See the [controls and worked crossing](docs/REALTIME_DEMO.md).
+Earlier simulation records and named experiment profiles retain classic movement.
+
 With the environment active, open the offline game from the checkout root.
 
 ```bash
