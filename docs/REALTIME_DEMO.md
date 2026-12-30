@@ -29,40 +29,55 @@ fixture exercises the scheduler and puzzle. Real-time model cooperation requires
 separate evaluation.
 
 The **Match status** strip above the stage shows the next team goal and names the
-robot whose speech bubble is on screen. It shows whose replies are pending,
+robot whose caption is on screen. It shows whose replies are pending,
 which robots planned to hold, and any blocked action reported by the room.
 
-The **Relay team** cards show readiness during each discussion phase. The stage
-shows positions and displays one public message at a time in release order
-(SPECTRA, PYRA, then FLUX when all three speak). Long messages wrap and scroll
-a line at a time. Short messages stay up long enough to read. Incoming messages
-wait behind the current speaker, and the full batch appears in **Public dialogue**
-as soon as it is released. The match keeps running while the bubbles play.
-During an open phase, pending robots have thinking labels or marks, and a strip
-below the stage lists the pending roles. A mark is omitted where it cannot fit
-without covering another robot or label. The indication clears when that role
-is ready, falls back, or the phase closes. The robots may
-turn toward a visible nearby console or the teammate whose released message is
-on screen; the movement, sensor lights, and room glows are decorative and do not
-represent a model's chosen action or change the simulation. They continue on a
-presentation clock while the default discussion clock freezes physics.
-Below the stage, use **Text size** or **Pause scrolling** to adjust the display.
-Pausing also holds the queue. If your device prefers reduced motion, the queue
-starts paused. **Read speech** opens the latest released message with **Previous**
-and **Next** for earlier or newly released messages. A newly opened viewer starts
-the bubbles with the latest available conversation.
-Reduced motion also stops decorative movement, while readiness marks and text
-remain visible. Reconnecting or rebuilding an already-viewed journal does not
-repeat a message that was already queued for that viewer. A refresh in the same
-tab also remembers queued messages when browser session storage is available.
-Visual messages are receipted when queued; accessibility conversations are
-receipted when placed in the live region. On first attachment, the latest
-conversation is announced and earlier history remains in the transcript. On a
-later reconnect, newly released conversations are announced in order, including
-any that were queued but had not yet reached the live region. When session
-storage is unavailable, receipts last only for the current page. These statements
-describe DOM delivery, not listening
-tests with a particular screen reader.
+The **Relay team** cards show readiness during each discussion phase. Pending
+robots have thinking labels or marks, and a strip below the stage lists pending
+roles. A mark is omitted where it cannot fit without covering another robot or
+label. It clears when that role is ready, falls back, or the phase closes.
+Only released public messages appear in the spectator. **Public dialogue** keeps
+the complete released text in journal order as soon as the viewer receives it.
+
+In an ordinary discussion, the stage presents each message in turn. Short lines
+normally stay for two seconds. Longer lines have a six-second automatic limit.
+The complete text is available in the reader, including text that does not fit
+in a bubble. The match keeps running while captions play, so a caption can refer
+to an earlier window. Its speaker and window or phase identify the line. When a
+new discussion arrives before the previous one finishes, a busy queue can switch
+to catch-up. **Earlier captions** groups the older lines by window and phase,
+while the newest line stays active separately. Select an earlier line to read it.
+A long line can move into history early during catch-up. **Earlier captions**
+remains available after catch-up until the source or history is reset.
+
+The robots may turn toward a visible nearby console or the teammate whose
+released message is on screen. A listener's cue means the robot is paying
+attention. It makes no promise about the next move. Turns, sensor lights, and room glows are presentation
+cues and do not change the simulation. They continue on a presentation clock
+while the default discussion clock freezes physics.
+
+Below the stage, use **Text size** to adjust the text. **Pause captions** holds
+the current caption. Released messages continue entering the transcript and the
+match continues. While captions are held, **Next caption** advances the display
+one line at a time. Select **Resume captions** to continue automatically. A
+paused recording takes priority over caption advancement. Reduced motion removes
+decorative transitions while captions advance. An explicit caption hold
+stays in effect if the device's motion preference changes.
+
+**Read current speech** opens the full active line. When no line is active,
+**Read latest** opens the latest released line. In the reader, **Previous** and
+**Next** follow journal order, and **Jump to latest** opens the newest line. A
+selection stays put as new messages arrive. **Return to conversation** closes
+the reader and returns focus to its opener or the nearest available control.
+The same caption and text-size controls remain available in fullscreen.
+
+Caption pauses do not stop accessibility announcements. The viewer tracks
+caption delivery separately from announcements. On first attachment it announces
+the latest conversation, and on reconnect it can announce newly released
+conversations while earlier text remains in the transcript. Browser session
+storage retains delivery receipts for a refresh in the same tab when available.
+Otherwise receipts last for the current page. While the reader is open,
+announcements use a live region inside the dialog.
 
 **Public dialogue** and **Room events** show the discussion and physical
 consequences. Use **Choose view → Player inputs** for each role's 850 × 295 PNG
@@ -94,18 +109,24 @@ to close the viewer. The offline modes use no provider credentials or calls.
 
 Open **Watch a public recording** in the spectator, choose a real-time run's
 `events.jsonl`, and select **Play recording**. The file is read locally in the
-browser. The same room, phase indicators, speech queue, and presentation clock
-are used for a recording and a running match. Pause holds the active message,
-its scrolling and remaining reading time, subsequent queued messages and live-region announcements, and
-speech-related reactions. Decorative ambient and idle movement may continue.
-Resuming playback preserves the separate scrolling and reduced-motion settings.
-Use **Recording position** to seek by event. Seeking restores the public state and transcript at that point
-without displaying or announcing speech from earlier events; after resuming, only later lines are delivered.
-When a recording ends inside a conversation, newly encountered released lines
-are announced at the end; already released announcements can finish afterward.
-If another file is selected while an earlier file is still loading, the latest
-selection takes precedence. Return to the current session with
-**Return to live view**; the current match can continue while a recording is open.
+browser. Opening or playing the recording does not send its dialogue to a
+provider. The text can leave the device if you share the recording. The same
+room, phase indicators and caption controls are used for a recording and a
+running match.
+
+**Pause recording** holds replay time, the current caption, queued captions and
+pending announcements. Decorative ambient and idle movement may continue.
+Use **Play recording** to resume. If you paused
+captions yourself, they stay held after recording playback resumes. At the end
+of a recording, the final released group can finish unless you hold it.
+
+Use **Recording position** to seek by event. Seeking restores the public state
+and transcript at that point silently. After resuming, only later lines are
+delivered. Successfully opening a recording treats it as a fresh local source
+and clears the old reader selection, even if you reopen the same file. A
+malformed or superseded selection leaves the current view in place.
+Return to the current session with **Return to live view**. The current match
+can continue while a recording is open.
 
 Playback uses recorded public `wall_seconds` for events that have them. Missing
 event times use recorded phase durations and nominal 60 Hz physics tick progress,
@@ -164,9 +185,86 @@ you back to the dashboard, where **Whole room** also offers **Enlarge room** and
 manual panning. The match keeps running through all of these changes.
 
 In game-only and follow views, current speech has a fixed reading area above
-the stage. The area can scroll on especially short screens, and **Read speech**
-opens each complete message. The camera and speech controls wrap as needed when
-you enlarge text.
+the stage. The area can scroll on especially short screens. **Read current speech**
+opens the full active message, and **Read latest** is available when no caption
+is active. The camera and caption controls wrap as needed when you enlarge text.
+
+## Optional character voices
+
+Open **Character voices**, choose a local device voice for each robot, and
+select **Enable voices**. The spectator starts silent. It only offers voices
+the browser reports as local. If the device has fewer than three, the
+assignments show which voices it shares. A missing voice leaves that role
+silent. Use **Preview** to hear the fixed line for a role. The generated
+voices are synthetic.
+
+Automatic speech follows new active captions and cuts off when they hand off.
+In the transcript reader, **Read aloud** speaks the full selected line.
+For a supported scripted match, enable voices before selecting **Start match**
+to make that viewer the planning speaker. The viewer reads released team
+messages one at a time while the bots prepare their moves. Movement starts
+after the plans are sealed and the reads finish. A failed or unavailable
+voice leaves that line in text. The host accepts new playback for 35 seconds
+from the first released line in a window. A line already admitted to play
+can finish past that deadline. A separate watchdog releases movement if
+that playback fails to finish, and unstarted lines remain in the transcript.
+The designated viewer can release the hold by muting,
+stopping, pausing captions, choosing a manual read or preview, or leaving
+the viewer. If a disconnection prevents the release signal, the timeout
+still applies. Other viewers' controls do not affect the match.
+
+**Mute**, **Volume**, and **Stop speech** are available under the stage and in
+the reader. Mute and zero volume stop current speech. Unmuting skips the
+accumulated backlog. A device voice may apply volume changes to the next line.
+Closing the reader stops manual speech. Pausing or seeking a recording
+cancels current speech. **Pause captions** stops automatic speech, and
+**Next caption** stays silent while captions are held. **Read aloud**
+remains available during the hold. Playback and accessibility announcements
+continue to work when voices are unavailable.
+
+### OpenAI Realtime in the local launcher
+
+The optional cloud integration uses the OpenAI Realtime WebSocket with
+`gpt-realtime-2.1-mini`. It sends one eligible line or fixed preview through
+the local backend. The backend compares the returned transcript with that
+line before making audio available. Timeouts, a different transcript,
+missing credentials and exhausted limits leave text available. Automatic
+OpenAI speech can start within three seconds of caption activation while
+more than 400 ms of that caption remain. Playback stops at the caption
+deadline or an earlier handoff during ordinary viewing. The designated
+planning viewer uses the full-line allowance. Use **Read aloud** to hear
+the full line when the ordinary automatic
+clip is late or cut short. The revised automatic timing has been tested
+with offline fixtures. Actual service use requires approval for the
+provider, model, credentials and limits.
+
+For an authorized future run, install the optional locked dependency into
+the local virtual environment and explicitly offer OpenAI in the offline
+launcher. These flags configure speech only.
+
+```bash
+python -m pip install --require-hashes --only-binary=:all: -r requirements-speech.lock
+python -m parallax_relay.realtime --play --speech-provider openai --speech-model gpt-realtime-2.1-mini --speech-max-requests 10 --speech-max-microdollars 100000
+```
+
+The prompt masks a session-only speech key. Alternatively, use
+`--speech-key env` with `PARALLAX_SPEECH_OPENAI_API_KEY` set locally.
+The player keys `OPENAI_API_KEY` and `GEMINI_API_KEY` stay with their
+existing player profiles. The launcher shows the spectator only whether
+a separate speech key is configured. The example reserves up to ten
+attempts and an estimated $0.10 of speech use for the launcher session.
+The launcher reconciles a complete, matching usage receipt and retains the
+estimate when usage is uncertain. The estimate does not guarantee a provider
+billing limit.
+
+In the spectator, choose **OpenAI Realtime** and **Allow OpenAI for this
+session**. Preview lines and released dialogue can then go to OpenAI and
+incur charges. For a recording, also select **Allow this recording**.
+The full recording stays in the browser. Only the selected released line
+goes to the local backend for synthesis. Opening another recording
+revokes its predecessor's permission. A failed import and seeking within the
+same recording preserve its permission. A provider change or session close
+revokes permission. Local voices require neither consent to send text nor a key.
 
 ## Walk through a manual crossing
 

@@ -2,6 +2,7 @@ import {Scene, ROLES, COLORS} from './scene.js';
 import {Manual} from './manual.js';
 import {StagePresentation} from './presentation.js';
 import {MAX_RECORDING_BYTES, readRecording, replayTimeline, missingTransitions} from './replay.js';
+import {createVoiceControls} from './voice-controls.js';
 
 const byId = id => document.getElementById(id);
 const modeLabels = {
@@ -11,19 +12,24 @@ const modeLabels = {
 };
 const roleNames = {SPECTRA: 'Optical', PYRA: 'Thermal', FLUX: 'Circuit'};
 const phaseNames = {broadcast: 'Broadcast', negotiate: 'Negotiate', commit: 'Commit'};
-const scene = new Scene(role => {
-  setText('match-speaker', role || 'No one speaking');
-  byId('match-speaker').style.color = COLORS[role] || '';
-});
+let voices;
+const scene = new Scene(speakerChanged);
 new StagePresentation(scene);
 const manual = new Manual(post);
 const feeds = new Map();
 const groups = new Map();
 const speechHistory = [];
+const speechRows = new Map();
+const retainedSpeech = new Map();
+const captionGroups = new Map();
+const captionEntries = new Set();
 const deliveredSpeech = new Set();
 const speechReader = byId('speech-reader');
 const readSpeech = byId('read-speech');
-let speechIndex = -1;
+const viewerSession = globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+let sourceSerial = 0, sourceId = nextSourceId();
+let speechIndex = -1, readerOpener = null, readerPending = null, pendingSpeechSnapshot = null;
+let activeRow = null, activeRole = null;
 const announced = new Set();
 const announcementQueue = [];
 const queuedAnnouncements = new Set();
@@ -42,7 +48,19 @@ let awaitingReplies = false, heldRoles = [], lastBlock = '';
 let replayActive = false, replayEvents = [], replaySchedule = [], replayIndex = 0;
 let replayTimer = 0, replayStarted = null, replayStartTime = 0, replayElapsed = 0;
 let replayAnnouncementsHeld = false, replaySelection = 0;
+let checkingImport = false;
+let planningAvailable = false, planningMatch = null;
 const teamList = new Intl.ListFormat('en');
+voices = createVoiceControls({
+  source: () => ({viewer: viewerSession, source: sourceId, run: runID, imported: replayActive}),
+  selected: () => speechReader.open ? selectedSpeech() : null,
+  captionsHeld: () => scene.speechUserPaused,
+  remaining: entry => entry && !scene.speechReplayPaused ? entry.duration + entry.start - scene.speechTime() : 0,
+  request,
+  releasePlanning,
+});
+
+function nextSourceId() { return viewerSession + ':' + ++sourceSerial; }
 
 function make(tag, parent, text = '') {
   const el = document.createElement(tag);
@@ -68,6 +86,7 @@ function sourceLabel(data) {
 for (const role of ROLES) {
   const card = make('div', byId('team'));
   card.className = 'role-card';
+  card.dataset.role = role;
   const portrait = make('span', card);
   portrait.className = 'portrait';
   portrait.setAttribute('aria-hidden', 'true');
@@ -80,7 +99,9 @@ for (const role of ROLES) {
   source.className = 'role-source';
   const ready = make('span', card, 'Pending');
   ready.className = 'readiness'; ready.dataset.ready = role;
-  cards.set(role, {source, ready});
+  const speaking = make('span', card, 'Speaking');
+  speaking.className = 'role-speaking'; speaking.hidden = true;
+  cards.set(role, {card, source, ready, speaking});
 }
 
 function setReady(role, disposition) {
@@ -138,7 +159,7 @@ function configure(data) {
     windowLimit = data.window_ticks;
     if (!byId('window-summary').textContent) setText('window-summary', 'Up to ' + windowLimit + ' ticks per window');
   }
-  manual.configure(mode, data);
+  if (!checkingImport) manual.configure(mode, data);
   for (const role of ROLES) {
     const source = data.sources?.[role] ?? data.players?.[role]?.source;
     if (source) cards.get(role).source.textContent = roleNames[role] + ' · ' + sourceLabel(source);
@@ -165,6 +186,10 @@ function startControl() {
 }
 
 function connection(state) {
+  if (state !== 'connected') {
+    releasePlanning();
+    voices?.cancel();
+  }
   if (byId('connection').dataset.state === state) return;
   connected = state === 'connected';
   byId('connection').dataset.state = state;
@@ -189,8 +214,9 @@ async function request(path, options = {}) {
   return response;
 }
 
-async function post(path, value) {
-  const response = await request(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(value)});
+async function post(path, value, keepalive = false) {
+  const response = await request(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(value), keepalive});
   return response.json();
 }
 
@@ -284,7 +310,7 @@ function pumpAnnouncements() {
   if (announcementTimer || !announcementQueue.length || (replayActive && replayAnnouncementsHeld)) return;
   const item = announcementQueue.shift();
   queuedAnnouncements.delete(item.key);
-  setText('announcements', item.text);
+  setText(speechReader.open ? 'reader-announcements' : 'announcements', item.text);
   announced.add(item.key);
   if (!replayActive) {
     try { sessionStorage.setItem('parallax-announcement-receipts', JSON.stringify({run_id: runID, keys: [...announced]})); }
@@ -309,8 +335,13 @@ function bindAnnouncementRun() {
 }
 
 function bindRun(nextRun) {
-  if (runID && runID !== nextRun) deliveredSpeech.clear();
+  let changed = false;
+  if (runID && runID !== nextRun) {
+    deliveredSpeech.clear();
+    if (!replayActive) { sourceId = nextSourceId(); changed = true; }
+  }
   runID = nextRun;
+  if (changed) voices?.changedSource();
   bindAnnouncementRun();
 }
 
@@ -333,31 +364,166 @@ function announceGroup(group, historical, eligibilitySeq = group?.lastSeq) {
   pumpAnnouncements();
 }
 
-function updateSpeechNavigation() {
-  byId('speech-previous').setAttribute('aria-disabled', String(speechIndex <= 0));
-  byId('speech-next').setAttribute('aria-disabled', String(speechIndex >= speechHistory.length - 1));
+function setMessageIdentity(element, entry) {
+  for (const key of ['viewerSession', 'sourceId', 'runId', 'seq', 'role', 'window', 'phase']) {
+    if (entry) element.dataset[key] = String(entry[key]);
+    else delete element.dataset[key];
+  }
 }
 
-function readMessage(index) {
-  const entry = speechHistory[index];
-  if (!entry) return;
-  speechIndex = index;
+function messageIndex(entry) {
+  return entry ? speechHistory.findIndex(item => item.sourceId === entry.sourceId && item.seq === entry.seq) : -1;
+}
+
+function orderedSpeech() {
+  if (!retainedSpeech.size) return speechHistory;
+  const entries = new Map(retainedSpeech);
+  for (const entry of speechHistory) entries.set(entry.seq, entry);
+  return [...entries.values()].sort((a, b) => a.seq - b.seq);
+}
+
+function selectedSpeech() { return speechHistory[speechIndex] || readerPending; }
+
+function updateSpeechNavigation() {
+  const selected = selectedSpeech(), entries = orderedSpeech(), latest = entries.at(-1);
+  byId('speech-previous').setAttribute('aria-disabled', String(!selected || !entries.some(entry => entry.seq < selected.seq)));
+  byId('speech-next').setAttribute('aria-disabled', String(!selected || !entries.some(entry => entry.seq > selected.seq)));
+  byId('speech-reader-latest').setAttribute('aria-disabled', String(!latest || latest.seq === selected?.seq));
+}
+
+function displayMessage(entry) {
   const label = byId('speech-reader-label');
   label.style.setProperty('--role-color', COLORS[entry.role]);
   label.textContent = entry.role + ' · ' + entry.title;
   const text = byId('speech-reader-text');
   text.textContent = entry.text;
   text.scrollTop = 0;
+  setMessageIdentity(speechReader, entry);
+  setMessageIdentity(text, entry);
+  voices?.refresh();
+}
+
+function readMessage(index) {
+  const entry = orderedSpeech()[index];
+  if (!entry) return;
+  speechIndex = messageIndex(entry);
+  readerPending = speechIndex < 0 ? entry : null;
+  displayMessage(entry);
   updateSpeechNavigation();
 }
 
-readSpeech.addEventListener('click', () => {
-  if (!speechHistory.length) return;
-  readMessage(speechHistory.length - 1);
+function canRestoreFocus(element) {
+  return element?.isConnected && !element.disabled && !element.closest('[inert]') && element.getClientRects().length > 0;
+}
+
+function openMessage(entry, opener) {
+  if (!entry || entry.sourceId !== sourceId) return;
+  const index = orderedSpeech().findIndex(item => item.seq === entry.seq && item.sourceId === entry.sourceId);
+  readerOpener = opener;
+  if (index < 0) {
+    speechIndex = -1; readerPending = entry; displayMessage(entry); updateSpeechNavigation();
+  } else readMessage(index);
+  setText('reader-announcements', '');
   speechReader.showModal();
+  voices?.refresh();
+}
+
+speechReader.addEventListener('close', () => {
+  if (speechReader.open) return;
+  voices?.closeReader();
+  const fallback = [readerOpener, readSpeech, byId('speech-latest'), byId('stage-camera')].find(canRestoreFocus);
+  readerOpener = null; readerPending = null;
+  fallback?.focus({preventScroll: true});
 });
-byId('speech-previous').addEventListener('click', () => readMessage(speechIndex - 1));
-byId('speech-next').addEventListener('click', () => readMessage(speechIndex + 1));
+readSpeech.addEventListener('click', () => openMessage(
+  scene.activeSpeech?.sourceId === sourceId ? scene.activeSpeech : orderedSpeech().at(-1), readSpeech));
+byId('speech-latest').addEventListener('click', event => openMessage(orderedSpeech().at(-1), event.currentTarget));
+byId('speech-previous').addEventListener('click', () => {
+  const selected = selectedSpeech(), entries = orderedSpeech();
+  if (selected) readMessage(entries.findLastIndex(entry => entry.seq < selected.seq));
+});
+byId('speech-next').addEventListener('click', () => {
+  const selected = selectedSpeech(), entries = orderedSpeech();
+  if (selected) readMessage(entries.findIndex(entry => entry.seq > selected.seq));
+});
+byId('speech-reader-latest').addEventListener('click', () => readMessage(orderedSpeech().length - 1));
+
+function syncSpeechControls() {
+  const latest = orderedSpeech().at(-1);
+  const active = scene.activeSpeech?.sourceId === sourceId ? scene.activeSpeech : null;
+  readSpeech.disabled = !active && !latest;
+  byId('speech-latest').disabled = !latest;
+  setText('read-speech', active ? 'Read current speech' : 'Read latest');
+  setMessageIdentity(readSpeech, active || latest);
+  setMessageIdentity(byId('speech-latest'), latest);
+  setText('speech-pause', scene.speechUserPaused ? 'Resume captions' : 'Pause captions');
+  byId('speech-pause').setAttribute('aria-pressed', String(scene.speechUserPaused));
+  byId('speech-step').setAttribute('aria-disabled', String(!scene.speechUserPaused || scene.speechReplayPaused || !scene.speechQueue.length));
+}
+
+function appendCaptionHistory(entries) {
+  // The latest is shown separately on the stage. Keep earlier nodes in place so
+  // arrivals never replace a focused button or reset a reader's scroll position.
+  for (const entry of entries.slice(0, -1)) {
+    const key = entry.sourceId + '/' + entry.seq;
+    if (entry.sourceId !== sourceId || captionEntries.has(key)) continue;
+    let group = captionGroups.get(entry.groupKey);
+    if (!group) {
+      group = make('section', byId('caption-history').querySelector('.caption-history-list'));
+      group.className = 'caption-history-group';
+      make('h4', group, entry.title);
+      const list = make('ol', group); list.className = 'caption-history-entries';
+      captionGroups.set(entry.groupKey, group);
+    }
+    const item = make('li', group.querySelector('ol'));
+    const button = make('button', item);
+    button.type = 'button'; button.className = 'caption-history-entry';
+    setMessageIdentity(button, entry);
+    make('strong', button, entry.role + ' · ' + entry.title);
+    make('span', button, entry.text);
+    button.addEventListener('click', () => openMessage(entry, button));
+    captionEntries.add(key);
+  }
+  if (captionEntries.size) byId('caption-history').hidden = false;
+}
+
+function speakerChanged(role, message, catchUpEntries, forward = false) {
+  setText('match-speaker', role || 'No one speaking');
+  byId('match-speaker').style.color = COLORS[role] || '';
+  if (activeRole) {
+    delete cards.get(activeRole).card.dataset.speaking;
+    cards.get(activeRole).speaking.hidden = true;
+  }
+  if (activeRow) {
+    delete activeRow.dataset.speaking;
+    activeRow.querySelector('.transcript-speaking').hidden = true;
+  }
+  activeRole = role && cards.has(role) ? role : null;
+  activeRow = message?.sourceId === sourceId ? speechRows.get(message.seq) || null : null;
+  if (activeRole) {
+    cards.get(activeRole).card.dataset.speaking = 'true';
+    cards.get(activeRole).speaking.hidden = false;
+  }
+  if (activeRow) {
+    activeRow.dataset.speaking = 'true';
+    activeRow.querySelector('.transcript-speaking').hidden = false;
+  }
+  if (catchUpEntries?.length) appendCaptionHistory(catchUpEntries);
+  syncSpeechControls();
+  if (forward && !checkingImport && !planningMatch) voices?.caption(message);
+}
+
+byId('speech-pause').addEventListener('click', () => {
+  releasePlanning();
+  voices.captionHoldChanged();
+  scene.setSpeechPaused(!scene.speechUserPaused);
+  syncSpeechControls();
+});
+byId('speech-step').addEventListener('click', () => {
+  if (byId('speech-step').getAttribute('aria-disabled') === 'true') return;
+  scene.stepSpeech();
+  syncSpeechControls();
+});
 
 function dialogue(event, historical) {
   if (!ROLES.includes(event.role) || typeof event.text !== 'string' || !event.text.trim()) return;
@@ -374,16 +540,28 @@ function dialogue(event, historical) {
   }
   currentGroup = group;
   const row = make('article', group.section);
-  row.dataset.seq = event.seq; row.dataset.role = event.role; row.dataset.tick = event.tick;
+  const message = {role: event.role, text: event.text, title: group.title, seq: event.seq,
+    groupKey: key, viewerSession, sourceId, runId: runID, window: event.window, phase: stage,
+    voiceEpoch: historical ? 0 : voices?.forwardEpoch()};
+  setMessageIdentity(row, message); row.dataset.tick = event.tick;
+  speechRows.set(event.seq, row);
   const label = make('div', row);
   label.className = 'log-meta';
   const speaker = make('b', label, event.role);
   speaker.style.setProperty('--role-color', COLORS[event.role]);
   label.append(document.createTextNode(' · Tick ' + event.tick + (event.source ? ' · ' + sourceLabel(event.source) : '')));
+  const speaking = make('span', label, ' · Speaking');
+  speaking.className = 'transcript-speaking'; speaking.hidden = true;
   make('p', row, event.text);
-  const message = {role: event.role, text: event.text, title: group.title, seq: event.seq};
+  retainedSpeech.delete(message.seq);
   speechHistory.push(message);
-  readSpeech.disabled = false;
+  if (readerPending?.sourceId === message.sourceId && readerPending.seq === message.seq) {
+    speechIndex = speechHistory.length - 1; readerPending = null;
+  }
+  if (scene.activeSpeech?.sourceId === message.sourceId && scene.activeSpeech.seq === message.seq) {
+    speakerChanged(scene.activeSpeech.role, scene.activeSpeech, null);
+  }
+  syncSpeechControls();
   if (speechReader.open) updateSpeechNavigation();
   group.lines.push(event.role + '. ' + event.text);
   if (replayActive && !historical) group.replayLines.push({seq: event.seq, text: event.role + '. ' + event.text});
@@ -392,24 +570,75 @@ function dialogue(event, historical) {
   setText('dialogue-count', ++dialogueTotal + (dialogueTotal === 1 ? ' message' : ' messages'));
   byId('dialogue-empty').hidden = true;
   if (restoringSpeech) {
-    if (restoredSpeech?.key !== key) restoredSpeech = {key, messages: []};
-    restoredSpeech.messages.push(message);
+    restoredSpeech ??= [];
+    restoredSpeech.push(message);
   } else enqueueSpeech(message);
 }
 
 function enqueueSpeech(message) {
-  if (deliveredSpeech.has(message.seq)) return;
+  const identity = message.sourceId + '/' + message.seq;
+  if (deliveredSpeech.has(identity)) return;
   if (!replayActive) {
     try {
       const previous = JSON.parse(sessionStorage.getItem('parallax-speech-receipt') || 'null');
-      if (previous?.run_id === runID && Number.isSafeInteger(previous.seq) && previous.seq >= message.seq) return;
+      if (previous?.run_id === runID && Number.isSafeInteger(previous.seq) && previous.seq >= message.seq) {
+        deliveredSpeech.add(identity);
+        return;
+      }
       sessionStorage.setItem('parallax-speech-receipt', JSON.stringify({run_id: runID, seq: message.seq}));
     } catch {
       // Some browser privacy settings disable storage; in-memory deduplication remains active.
     }
   }
-  deliveredSpeech.add(message.seq);
-  scene.queueSpeech(message);
+  deliveredSpeech.add(identity);
+  if (planningMatch && !replayActive) {
+    if (message.voiceEpoch && message.runId === planningMatch.run_id) {
+      planningMatch.queue.push(message);
+    }
+  } else scene.queueSpeech(message);
+}
+
+function clearPlanningCaption() {
+  if (!scene.planningSpeech) return;
+  scene.planningSpeech = false;
+  scene.setActiveSpeech(null, true);
+  scene.paint(true);
+}
+
+function releasePlanning() {
+  const match = planningMatch;
+  if (!match) return;
+  planningMatch = null;
+  voices.stopPlanning();
+  clearPlanningCaption();
+  voices.refresh();
+  void post('/api/planning-speech', {run_id: match.run_id, viewer: viewerSession}, true).catch(() => {});
+}
+
+async function speakPlanning(match) {
+  if (match.busy) return;
+  match.busy = true;
+  try {
+    while (planningMatch === match && match.queue.length) {
+      const message = match.queue.shift();
+      scene.planningSpeech = true;
+      scene.setActiveSpeech(scene.makeActiveSpeech(message, scene.speechTime()));
+      scene.paint(true);
+      const line = {run_id: match.run_id, viewer: viewerSession, seq: message.seq};
+      const played = await voices.readPlanning(message, async () => {
+        if (planningMatch !== match) return false;
+        await post('/api/planning-speech', {...line, started: true});
+        return planningMatch === match;
+      });
+      if (planningMatch !== match) return;
+      clearPlanningCaption();
+      await post('/api/planning-speech', {...line, played});
+    }
+  } catch {
+    if (planningMatch === match) releasePlanning();
+  } finally {
+    match.busy = false;
+  }
 }
 
 function describeAction(action) {
@@ -490,6 +719,9 @@ function matchActivity() {
     const task = phase === 'commit' ? 'action plans' : 'discussion replies';
     return pending.length ? 'Waiting for ' + task + ' from ' + teamList.format(pending) : 'Collecting ' + task;
   }
+  if (phase === 'commit' && planningMatch && (scene.planningSpeech || planningMatch.queue.length)) {
+    return 'Finishing spoken planning before movement';
+  }
   if (phase === 'action') {
     if (!heldRoles.length) return 'Carrying out the released plans';
     if (scene.momentum && heldRoles.some(role => scene.world?.robots[role]?.vx)) {
@@ -557,6 +789,9 @@ function eventRow(event, historical) {
         awaitingReplies = false;
         scene.clearThinking();
         if (currentGroup) { announceGroup(currentGroup, historical, event.seq); currentGroup = null; }
+        if (event.phase === 'commit' && planningMatch && (scene.planningSpeech || planningMatch.queue.length)) {
+          setText('phase', 'Finishing spoken planning');
+        }
       }
       break;
     case 'ready':
@@ -571,6 +806,7 @@ function eventRow(event, historical) {
       break;
     case 'dialogue': dialogue(event, historical); break;
     case 'window_started':
+      if (planningMatch && (scene.planningSpeech || planningMatch.queue.length)) releasePlanning();
       if (scene.momentum) scene.motion.setPlans(event.plans, event.start_tick ?? event.tick);
       announceGroup(currentGroup, historical, event.seq); currentGroup = null;
       phase = 'action'; status = 'running'; awaitingReplies = false; lastBlock = '';
@@ -600,6 +836,7 @@ function eventRow(event, historical) {
       break;
     case 'consequence': consequence(event); break;
     case 'result':
+      releasePlanning();
       announceGroup(currentGroup, historical, event.seq); currentGroup = null;
       status = 'ended'; phase = 'ended'; awaitingReplies = false; setText('phase', 'Finished');
       scene.clearThinking();
@@ -614,29 +851,48 @@ function eventRow(event, historical) {
   }
 }
 
-function resetPage() {
+function resetPage({preserveReader = false, preserveAnnouncements = false, preserveSpeech = false} = {}) {
+  releasePlanning();
+  const selected = speechReader.open && selectedSpeech();
+  readerPending = preserveReader ? selected : null;
+  if (preserveSpeech) pendingSpeechSnapshot ??= {sourceId, value: scene.snapshotSpeech()};
+  else pendingSpeechSnapshot = null;
+  if (preserveSpeech) for (const entry of speechHistory) retainedSpeech.set(entry.seq, entry);
+  else retainedSpeech.clear();
+  const historyHadFocus = byId('caption-history').contains(document.activeElement);
   cursor = 0; windowNumber = 0; phase = ''; dialogueTotal = 0; currentGroup = null;
   restoringSpeech = false; restoredSpeech = null; restoredAnnouncements.clear();
   recordingFailed = false; awaitingReplies = false; heldRoles = []; lastBlock = '';
-  groups.clear(); feeds.clear(); announcementQueue.length = 0; queuedAnnouncements.clear();
-  if (speechReader.open) speechReader.close();
-  speechHistory.length = 0; speechIndex = -1; readSpeech.disabled = true;
-  setText('speech-reader-label', ''); setText('speech-reader-text', '');
-  clearTimeout(announcementTimer); announcementTimer = 0;
+  groups.clear(); feeds.clear();
+  if (!preserveAnnouncements) { announcementQueue.length = 0; queuedAnnouncements.clear(); }
+  if (!preserveReader && speechReader.open) speechReader.close();
+  speechHistory.length = 0; speechRows.clear(); speechIndex = -1;
+  captionGroups.clear(); captionEntries.clear();
+  byId('caption-history').querySelector('.caption-history-list').replaceChildren();
+  byId('caption-history').hidden = true;
+  if (historyHadFocus) byId('stage-camera').focus({preventScroll: true});
+  if (!readerPending) {
+    setText('speech-reader-label', ''); setText('speech-reader-text', '');
+    setMessageIdentity(speechReader, null); setMessageIdentity(byId('speech-reader-text'), null);
+  }
+  updateSpeechNavigation();
+  if (!preserveAnnouncements) { clearTimeout(announcementTimer); announcementTimer = 0; }
   clearFeed(); scene.reset(); manual.close(0, '', true);
+  syncSpeechControls();
   discussion = null; routineCount = 0;
   byId('discussion-summary').hidden = true;
   setText('discussion-summary', '');
   skippedTicks = 0;
   scene.baseline = false; twoRoute = false; windowLimit = 0;
   byId('pacing').hidden = true;
-  manual.configure('', {});
+  if (!checkingImport) manual.configure('', {});
   setText('window-summary', ''); setText('ticks-saved', '');
   byId('transcript').replaceChildren(); byId('consequences').replaceChildren();
   byId('dialogue-empty').hidden = byId('events-empty').hidden = false;
   byId('result').hidden = byId('released-plans').hidden = true;
   byId('released-plans').querySelector('ul').replaceChildren();
-  setText('announcements', ''); setText('dialogue-count', ''); setText('phase', 'Ready to start');
+  if (!preserveAnnouncements) setText('announcements', '');
+  setText('dialogue-count', ''); setText('phase', 'Ready to start');
   setText('team-caption', 'Awaiting the match'); setText('window', '—'); setText('tick', '—');
   setText('bridge', '—'); setText('exit-state', '—');
   setText('scene-heading', 'Waiting for a room');
@@ -651,7 +907,11 @@ function applyPage(page, replay, {silent = false} = {}) {
   if (!page || typeof page.run_id !== 'string' || !Number.isSafeInteger(page.cursor) || !Array.isArray(page.events)) {
     throw new Error('Invalid journal response.');
   }
-  if (runID && page.run_id !== runID || page.cursor < cursor) { resetPage(); replay = true; }
+  if (runID && page.run_id !== runID || page.cursor < cursor) {
+    const sameSource = page.run_id === runID;
+    resetPage({preserveReader: sameSource, preserveAnnouncements: sameSource && !replayActive,
+      preserveSpeech: sameSource && !replayActive}); replay = true;
+  }
   if (page.reset) replay = true;
   bindRun(page.run_id);
   setText('run-id', 'Run ' + runID);
@@ -672,8 +932,23 @@ function applyPage(page, replay, {silent = false} = {}) {
   cursor = page.cursor; setText('journal-seq', cursor);
   const restored = restoringSpeech && !page.has_more;
   if (restored) {
-    if (!silent) for (const message of restoredSpeech?.messages ?? []) enqueueSpeech(message);
+    const sameSource = pendingSpeechSnapshot?.sourceId === sourceId;
+    if (sameSource) scene.restoreSpeech(pendingSpeechSnapshot.value);
+    pendingSpeechSnapshot = null;
+    const restoredMessages = restoredSpeech ?? [];
+    const latestGroup = restoredMessages.at(-1)?.groupKey;
+    const eligible = sameSource ? restoredMessages : restoredMessages.filter(message => message.groupKey === latestGroup);
+    // Old groups on a first live attachment are transcript-only. Remember that
+    // decision in memory even when sessionStorage is unavailable, so a later
+    // same-source cursor rebuild cannot present them out of order.
+    if (!sameSource && !replayActive) for (const message of restoredMessages) {
+      if (message.groupKey !== latestGroup) deliveredSpeech.add(message.sourceId + '/' + message.seq);
+    }
+    if (!silent) for (const message of eligible) enqueueSpeech(message);
     restoringSpeech = false; restoredSpeech = null;
+  }
+  if (!page.has_more && readerPending) {
+    updateSpeechNavigation();
   }
   if (replay && !page.has_more && !replayActive) {
     const groups = [...restoredAnnouncements.values()];
@@ -689,7 +964,9 @@ function applyPage(page, replay, {silent = false} = {}) {
     catch { /* The baseline remains valid for this page. */ }
   }
   if (restored || unseen.length) {
+    if (planningMatch?.queue.length) void speakPlanning(planningMatch);
     scene.releaseSpeech();
+    syncSpeechControls();
     if (byId('sensor-select').value !== 'SPECTATOR') void showFeed();
     startControl();
   }
@@ -716,7 +993,8 @@ function updateReplayControls() {
   setText('replay-play', replayStarted === null ? 'Play recording' : 'Pause recording');
 }
 
-function pauseReplay({holdSpeech = true} = {}) {
+function pauseReplay({holdSpeech = true, preserveVoice = false} = {}) {
+  if (holdSpeech && !checkingImport && !preserveVoice) voices?.cancel();
   if (replayStarted !== null) replayElapsed = replayStartTime + scene.clock.now() - replayStarted;
   replayStarted = null;
   clearTimeout(replayTimer);
@@ -727,15 +1005,16 @@ function pauseReplay({holdSpeech = true} = {}) {
     if (holdSpeech) { clearTimeout(announcementTimer); announcementTimer = 0; }
     else pumpAnnouncements();
   }
+  syncSpeechControls();
   updateReplayControls();
 }
 
-function seekReplay(index) {
-  pauseReplay();
+function seekReplay(index, {preserveReader = true, preserveVoice = false} = {}) {
+  pauseReplay({preserveVoice});
   replayIndex = Math.max(0, Math.min(replayEvents.length, index));
   replayElapsed = replayIndex ? replaySchedule[replayIndex - 1] : 0;
   status = 'idle'; mode = '';
-  resetPage();
+  resetPage({preserveReader});
   deliveredSpeech.clear();
   announced.clear(); announcementRun = ''; announcementBaseline = null;
   runID = replayEvents[0].run_id;
@@ -757,8 +1036,8 @@ function replayFailure() {
   setText('replay-feedback', 'The recording could not be displayed. Playback stopped at the beginning; choose another recording or return to live view.');
 }
 
-function seekSafely(index) {
-  try { seekReplay(index); return true; }
+function seekSafely(index, options) {
+  try { seekReplay(index, options); return true; }
   catch { replayFailure(); return false; }
 }
 
@@ -797,8 +1076,15 @@ byId('replay-file').addEventListener('change', async event => {
     if (selection !== replaySelection) return;
     const events = readRecording(contents);
     const timeline = replayTimeline(events);
-    const previous = {active: replayActive, events: replayEvents, schedule: replaySchedule, index: replayIndex};
-    pauseReplay();
+    const previous = {active: replayActive, events: replayEvents, schedule: replaySchedule, index: replayIndex,
+      sourceId, runID, selected: speechReader.open ? speechHistory[speechIndex] || readerPending : null,
+      opener: readerOpener, focus: document.activeElement, scroll: byId('speech-reader-text').scrollTop,
+      speech: scene.snapshotSpeech(), replayPaused: scene.speechReplayPaused, playing: replayStarted !== null,
+      elapsed: replayStarted === null ? replayElapsed : replayStartTime + scene.clock.now() - replayStarted,
+      delivered: [...deliveredSpeech], announced: [...announced], pending: [...announcementQueue],
+      announcementRun, announcementBaseline, messages: orderedSpeech().slice()};
+    pauseReplay({preserveVoice: true});
+    sourceId = nextSourceId();
     replayEvents = events;
     replaySchedule = timeline.times;
     replayActive = true;
@@ -810,19 +1096,68 @@ byId('replay-file').addEventListener('change', async event => {
     showFeed();
     connection('connected');
     setText('connection', 'Recording');
-    if (!seekSafely(1)) {
+    // Switching movement contracts rebuilds the manual command rows. Keep the
+    // live draft intact until the new source has rendered successfully.
+    let activated;
+    checkingImport = true;
+    try { activated = seekSafely(1, {preserveReader: false}); }
+    finally { checkingImport = false; }
+    if (!activated) {
+      sourceId = previous.sourceId; runID = previous.runID;
       replayEvents = previous.events; replaySchedule = previous.schedule; replayActive = previous.active;
       if (previous.active) {
         byId('replay-position').max = String(previous.events.length);
-        seekSafely(previous.index);
+        if (!seekSafely(previous.index, {preserveVoice: true})) {
+          setText('replay-feedback', 'Neither recording could be displayed; choose another recording or return to live view.');
+          return;
+        }
+        deliveredSpeech.clear(); for (const key of previous.delivered) deliveredSpeech.add(key);
+        announced.clear(); for (const key of previous.announced) announced.add(key);
+        announcementQueue.push(...previous.pending);
+        for (const item of previous.pending) queuedAnnouncements.add(item.key);
+        replayElapsed = previous.elapsed;
+        scene.setReplayPaused(previous.replayPaused);
+        replayAnnouncementsHeld = previous.replayPaused;
+        scene.restoreSpeech(previous.speech);
+        syncSpeechControls();
+        if (previous.selected && messageIndex(previous.selected) >= 0) {
+          openMessage(previous.selected, previous.opener);
+          byId('speech-reader-text').scrollTop = previous.scroll;
+          if (speechReader.contains(previous.focus)) previous.focus.focus({preventScroll: true});
+        }
+        if (previous.playing) {
+          replayStartTime = replayElapsed; replayStarted = scene.clock.now();
+          replayStep();
+        } else if (!previous.replayPaused) pumpAnnouncements();
+        updateReplayControls();
       } else {
         byId('replay-controls').hidden = true;
         byId('sensor-select').disabled = false;
-        token = null; runID = ''; cursor = 0;
+        token = null; cursor = 0;
+        deliveredSpeech.clear(); for (const key of previous.delivered) deliveredSpeech.add(key);
+        announced.clear(); for (const key of previous.announced) announced.add(key);
+        announcementRun = previous.announcementRun; announcementBaseline = previous.announcementBaseline;
+        announcementQueue.push(...previous.pending);
+        for (const item of previous.pending) queuedAnnouncements.add(item.key);
+        for (const entry of previous.messages) retainedSpeech.set(entry.seq, entry);
+        scene.setReplayPaused(previous.replayPaused);
+        pendingSpeechSnapshot = {sourceId, value: previous.speech};
+        if (previous.selected) {
+          readerPending = previous.selected; readerOpener = previous.opener;
+          displayMessage(previous.selected); updateSpeechNavigation();
+          setText('reader-announcements', ''); speechReader.showModal();
+          byId('speech-reader-text').scrollTop = previous.scroll;
+          if (speechReader.contains(previous.focus)) previous.focus.focus({preventScroll: true});
+        }
+        reconnecting = true; rebuilding = true;
+        connection('reconnecting');
+        pumpAnnouncements();
       }
       setText('replay-feedback', 'The recording could not be displayed. The previous viewer remains available.');
       return;
     }
+    manual.configure(mode, events[0].kind === 'match' ? events[0] : {});
+    voices?.changedSource();
     const details = byId('transition-details'), gaps = missingTransitions(events);
     details.hidden = !gaps.length;
     details.querySelector('ul').replaceChildren();
@@ -839,6 +1174,7 @@ byId('replay-play').addEventListener('click', () => {
   if (replayIndex === replayEvents.length && !seekSafely(0)) return;
   scene.setReplayPaused(false);
   replayAnnouncementsHeld = false;
+  syncSpeechControls();
   pumpAnnouncements();
   replayStartTime = replayElapsed;
   replayStarted = scene.clock.now();
@@ -865,6 +1201,11 @@ byId('start').addEventListener('click', async () => {
   try {
     const body = restartAvailable ? {run_id: runID} : {};
     if (playAgain) body.start = true;
+    if (!restarting && planningAvailable && await voices.canPlan()) {
+      planningMatch = {run_id: runID, queue: [], busy: false};
+      Object.assign(body, {run_id: runID, speech_viewer: viewerSession});
+      voices.refresh();
+    }
     await post(restarting ? '/api/restart' : '/api/start', body);
     if (restarting) {
       // Reload the room on the same URL so old drafts and in-flight reads are discarded.
@@ -875,6 +1216,7 @@ byId('start').addEventListener('click', async () => {
     if (status !== 'ended') status = 'running';
     byId('scene-heading').focus({preventScroll: true});
   } catch (error) {
+    releasePlanning();
     setText('start-feedback', error.message);
     byId('start-feedback').hidden = false;
   }
@@ -908,11 +1250,14 @@ async function poll() {
       if (typeof info.token !== 'string' || !info.token) throw new Error('Session unavailable.');
       token = info.token;
       restartAvailable = info.restart_available === true;
+      planningAvailable = info.planning_speech === true;
+      byId('planning-voice-note').hidden = !planningAvailable;
       roomID = info.room_id || '';
       if (roomID) byId('room-select').value = roomID;
       if (runID && info.run_id !== runID) { resetPage(); startedHere = false; }
       status = info.status || 'idle'; bindRun(info.run_id || '');
       configure(info);
+      voices.configure(info.speech);
     }
     const page = await (await request('/api/events?after=' + cursor)).json();
     if (replayActive) return;
@@ -934,7 +1279,7 @@ async function poll() {
     reconnecting = true;
     if (error.status === 403) token = null;
     if (error.message === 'Journal sequence changed.' || error.message === 'Journal cursor changed.') {
-      resetPage(); token = null;
+      resetPage({preserveReader: true, preserveAnnouncements: true, preserveSpeech: true}); token = null;
     }
     connection(cursor || !boot ? 'reconnecting' : 'connecting');
     backoff = Math.min(Math.max(180, backoff * 1.6), 2400);

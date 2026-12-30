@@ -7,6 +7,11 @@ format. Launch the [real-time demo](REALTIME_DEMO.md) for the loopback physics
 spectator, sampled role feeds, and manual sequence editor. Its local journal is
 read by the real-time verifier.
 
+Character voice settings belong to the [real-time spectator](REALTIME_DEMO.md#optional-character-voices).
+The workbench's player configuration and portable exports do not carry voice
+credentials, consent or speech limits. The local speech launcher reads its
+own credential reference independently of player key configuration.
+
 ## Build and run locally
 
 Activate the repository's Python environment using [the dependency setup](../CONTRIBUTING.md#environment). From the repository root, run:

@@ -48,7 +48,11 @@ tick, coordinates the phases and installs the sealed team programs on one shared
 start tick. The default discussion clock freezes physics. The offline
 comparison clock advances neutral physics while keeping the sample fixed and
 submitted plans sealed. The renderer displays committed poses and events.
-Browser frame timing cannot affect physics.
+Browser frame timing never drives physics. A supported scripted match can
+wait before the shared start tick for one designated viewer's planning
+speech. The session owns the deadline and the list of released lines.
+Browser playback outcomes only settle that list. Movement once released
+uses the normal fixed-step clock.
 
 The real-time observation projection gives each player a role-specific PNG and
 a versioned physics HUD from one sampled tick. Raised Span, two-route, and the

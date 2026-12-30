@@ -270,3 +270,314 @@ test('new recordings reject contradictory fallback and out-of-contract physical 
     {...contact, x:1e8}, {...contact, facing:0}]) assert.throws(() => load([match, bad]));
   assert.throws(() => load([{...match, movement:{...movement, braking_override:true}}]));
 });
+
+import {Scene} from '../tools/realtime_spectator/web/scene.js';
+
+// Exercise the actual Scene scheduler with an injected clock and inert actor nodes.
+// A manual pump makes deadline, pause and batched-arrival order deterministic.
+function withSpeechClock(body, shortHold = 2000) {
+  const originalSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = () => 0;
+  try {
+    let now = 0;
+    const updates = [];
+    const node = () => ({textContent: '', hidden: true, scrollTop: 0, scrollHeight: 0, clientHeight: 0, dataset: {},
+      classList: {add() {}, remove() {}}});
+    const scene = Object.create(Scene.prototype);
+    Object.assign(scene, {
+      clock: {now: () => now}, motion: {pause() {}}, speechQueue: [], activeSpeech: null,
+      speechTimer: 0, speechPausedAt: null, speechPausedTotal: 0, speechUserPaused: false,
+      speechReplayPaused: false, speechShortHold: shortHold, speechCatchUpEntries: null,
+      speechCatchUpLastArrival: null, speechCatchUpClosing: false, historical: false,
+      reduced: {matches: false}, pauseButton: node(),
+      actors: Object.fromEntries(['SPECTRA', 'PYRA', 'FLUX'].map(role =>
+        [role, {message: node(), context: node(), bubble: node(), mark: node()}])),
+      onSpeakerChange(role, message, entries) {
+        updates.push({time: now, role, seq: message?.seq ?? null,
+          entries: entries?.map(entry => entry.seq) ?? null});
+      },
+      updateSpeechAttention() {}, paint() {},
+    });
+    const message = (seq, group, text = 'Short line') => ({seq, groupKey: group,
+      sourceId: 'source-1', role: ['SPECTRA', 'PYRA', 'FLUX'][(seq - 1) % 3],
+      text, title: group, window: Number(group.split('/')[0]), phase: group.split('/')[1]});
+    const release = (...messages) => { for (const item of messages) scene.queueSpeech(item); scene.releaseSpeech(); };
+    const pump = value => { now = value; scene.updateSpeechScroll(); };
+    body({scene, updates, message, release, pump, setNow: value => { now = value; }});
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
+}
+
+test('speech gives an isolated three-line group full short turns at each approved hold', () => {
+  for (const hold of [1500, 2000, 2500]) withSpeechClock(({scene, updates, message, release, pump}) => {
+    release(...[1, 2, 3].map(seq => message(seq, '1/broadcast')));
+    assert.equal(scene.activeSpeech.seq, 1);
+    pump(hold - 1); assert.equal(scene.activeSpeech.seq, 1);
+    pump(hold); assert.equal(scene.activeSpeech.seq, 2);
+    pump(hold * 2); assert.equal(scene.activeSpeech.seq, 3);
+    pump(hold * 3); assert.equal(scene.activeSpeech, null);
+    assert.deepEqual(updates.map(update => update.seq), [1, 2, 3, null]);
+    assert.ok(updates.every(update => update.entries === null));
+  }, hold);
+});
+
+test('a long isolated opener stops at six seconds without catching up its own group', () => {
+  withSpeechClock(({scene, updates, message, release, pump}) => {
+    release(message(1, '1/broadcast', 'x'.repeat(400)), message(2, '1/broadcast'), message(3, '1/broadcast'));
+    pump(5999); assert.equal(scene.activeSpeech.seq, 1);
+    pump(6000); assert.equal(scene.activeSpeech.seq, 2);
+    assert.ok(updates.every(update => update.entries === null));
+  });
+});
+
+test('a cross-group long line enters ordered catch-up and appends a burst immediately', () => {
+  withSpeechClock(({scene, updates, message, release, pump, setNow}) => {
+    release(message(1, '1/broadcast', 'x'.repeat(400)), message(2, '1/broadcast'), message(3, '1/broadcast'));
+    setNow(1000); release(...[4, 5, 6].map(seq => message(seq, '2/broadcast')));
+    assert.equal(scene.activeSpeech.seq, 6);
+    assert.equal(scene.activeSpeech.catchUp, true);
+    assert.deepEqual(updates.at(-1).entries, [1, 2, 3, 4, 5, 6]);
+    assert.equal(scene.speechQueue.length, 0);
+    setNow(2000); release(...[7, 8, 9].map(seq => message(seq, '3/negotiation')));
+    assert.equal(scene.activeSpeech.seq, 9);
+    assert.deepEqual(updates.at(-1).entries, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.equal(scene.speechQueue.length, 0);
+    pump(3999); assert.equal(scene.activeSpeech.seq, 9);
+    pump(4000); assert.equal(scene.activeSpeech, null);
+  });
+});
+
+test('split polls and deadline ties preserve the short hold without activating stale turns', () => {
+  withSpeechClock(({scene, updates, message, release, pump, setNow}) => {
+    release(message(1, '1/broadcast'), message(2, '1/broadcast'));
+    setNow(500); release(message(3, '1/broadcast'));
+    setNow(1000); release(...[4, 5, 6].map(seq => message(seq, '2/broadcast')));
+    pump(1999); assert.equal(scene.activeSpeech.seq, 1);
+    setNow(2000); release(...[7, 8, 9].map(seq => message(seq, '3/broadcast')));
+    assert.equal(scene.activeSpeech.seq, 9);
+    assert.deepEqual(updates.map(update => update.seq), [1, 9]);
+    assert.deepEqual(updates.at(-1).entries, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.equal(scene.speechQueue.length, 0);
+  });
+});
+
+test('the oldest waiting line triggers catch-up at three seconds only across groups', () => {
+  withSpeechClock(({scene, updates, message, release, pump, setNow}) => {
+    release(message(1, '1/broadcast', 'x'.repeat(400)));
+    setNow(1000); release(message(2, '2/broadcast'));
+    pump(3999); assert.equal(scene.activeSpeech.seq, 1);
+    pump(4000); assert.equal(scene.activeSpeech.seq, 2);
+    assert.deepEqual(updates.at(-1).entries, [1, 2]);
+  });
+  withSpeechClock(({scene, updates, message, release, pump}) => {
+    release(message(1, '1/broadcast', 'x'.repeat(400)), message(2, '1/broadcast'));
+    pump(4000); assert.equal(scene.activeSpeech.seq, 1);
+    assert.ok(updates.every(update => update.entries === null));
+  });
+});
+
+test('a held short line keeps its remaining time before accumulated groups catch up', () => {
+  withSpeechClock(({scene, updates, message, release, pump, setNow}) => {
+    release(...[1, 2, 3].map(seq => message(seq, '1/broadcast')));
+    setNow(500); scene.setSpeechPaused(true);
+    setNow(1000); release(...[4, 5, 6].map(seq => message(seq, '2/broadcast')));
+    setNow(2000); release(...[7, 8, 9].map(seq => message(seq, '3/broadcast')));
+    pump(5000); assert.equal(scene.activeSpeech.seq, 1);
+    scene.setSpeechPaused(false); assert.equal(scene.activeSpeech.seq, 1);
+    pump(6499); assert.equal(scene.activeSpeech.seq, 1);
+    pump(6500); assert.equal(scene.activeSpeech.seq, 9);
+    assert.deepEqual(updates.at(-1).entries, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+});
+
+test('manual stepping requires a caption hold and never overrides recording pause', () => {
+  withSpeechClock(({scene, message, release, setNow}) => {
+    release(message(1, '1/broadcast'), message(2, '1/broadcast'), message(3, '1/broadcast'));
+    scene.stepSpeech(); assert.equal(scene.activeSpeech.seq, 1);
+    setNow(500); scene.setSpeechPaused(true);
+    scene.setReplayPaused(true); scene.stepSpeech(); assert.equal(scene.activeSpeech.seq, 1);
+    scene.setReplayPaused(false); scene.stepSpeech(); assert.equal(scene.activeSpeech.seq, 2);
+    assert.equal(scene.speechUserPaused, true);
+  });
+});
+
+test('lines with selected holds up to 2.5 seconds are never interrupted early', () => {
+  for (const hold of [1500, 2000, 2500]) withSpeechClock(({scene, message, release, pump, setNow}) => {
+    release(message(1, '1/broadcast', 'one two three four five six'),
+      message(2, '1/broadcast'), message(3, '1/broadcast'));
+    const duration = scene.activeSpeech.duration;
+    assert.ok(duration > 2000 && duration <= 2500);
+    setNow(1000); release(...[4, 5, 6].map(seq => message(seq, '2/broadcast')));
+    assert.equal(scene.activeSpeech.seq, 1);
+    pump(duration - 1); assert.equal(scene.activeSpeech.seq, 1);
+    pump(duration); assert.equal(scene.activeSpeech.seq, 6);
+  }, hold);
+});
+
+test('same-source snapshot restores the remaining turn and queued order silently', () => {
+  withSpeechClock(({scene, message, release, pump, setNow}) => {
+    const attentionHistorical = [];
+    scene.updateSpeechAttention = () => attentionHistorical.push(scene.historical);
+    release(...[1, 2, 3].map(seq => message(seq, '1/broadcast')));
+    setNow(500); const snapshot = scene.snapshotSpeech();
+    scene.speechQueue.length = 0; scene.setActiveSpeech(null, true);
+    setNow(5000); scene.restoreSpeech(snapshot);
+    assert.equal(scene.activeSpeech.seq, 1);
+    assert.deepEqual(scene.speechQueue.map(item => item.seq), [2, 3]);
+    assert.equal(attentionHistorical.at(-1), true);
+    assert.equal(scene.actors.SPECTRA.bubble.dataset.dismissing, undefined);
+    assert.equal(scene.historical, false);
+    pump(6499); assert.equal(scene.activeSpeech.seq, 1);
+    pump(6500); assert.equal(scene.activeSpeech.seq, 2);
+  });
+});
+
+test('a handoff fades only the outgoing turn and holds restore full visibility', () => {
+  withSpeechClock(({scene, message, release, pump}) => {
+    release(message(1,'1/broadcast'), message(2,'1/broadcast'));
+    const first = scene.actors.SPECTRA.bubble.dataset;
+    pump(1879); assert.equal(first.dismissing, undefined);
+    pump(1880); assert.equal(first.dismissing, 'true');
+    scene.setSpeechPaused(true);
+    assert.equal(first.dismissing, undefined);
+    pump(3880); scene.setSpeechPaused(false);
+    assert.equal(first.dismissing, 'true');
+    pump(4000);
+    assert.equal(scene.activeSpeech.seq, 2);
+    assert.equal(first.dismissing, undefined);
+    scene.reduced.matches = true;
+    pump(5900);
+    assert.equal(scene.actors.PYRA.bubble.dataset.dismissing, undefined);
+  });
+});
+
+test('same-source snapshot retains catch-up history and its remaining quiet time', () => {
+  withSpeechClock(({scene, updates, message, release, pump, setNow}) => {
+    release(message(1, '1/broadcast', 'x'.repeat(400)), message(2, '1/broadcast'), message(3, '1/broadcast'));
+    setNow(1000); release(...[4, 5, 6].map(seq => message(seq, '2/broadcast')));
+    setNow(1500); const snapshot = scene.snapshotSpeech();
+    scene.speechQueue.length = 0; scene.speechCatchUpEntries = null; scene.setActiveSpeech(null, true);
+    setNow(5000); scene.restoreSpeech(snapshot);
+    assert.equal(scene.activeSpeech.seq, 6);
+    assert.deepEqual(updates.at(-1).entries, [1, 2, 3, 4, 5, 6]);
+    pump(6499); assert.equal(scene.activeSpeech.seq, 6);
+    pump(6500); assert.equal(scene.activeSpeech, null);
+  });
+});
+
+test('timer-first deadline coalesces a same-instant batch before any stale turn', () => {
+  withSpeechClock(({scene, updates, message, release, setNow}) => {
+    const priorSet = globalThis.setTimeout, priorClear = globalThis.clearTimeout;
+    const scheduled = new Map(); let id = 0;
+    globalThis.setTimeout = callback => { scheduled.set(++id, callback); return id; };
+    globalThis.clearTimeout = timer => scheduled.delete(timer);
+    try {
+      release(...[1, 2, 3].map(seq => message(seq, '1/broadcast')));
+      setNow(2000);
+      const [timer, callback] = scheduled.entries().next().value;
+      scheduled.delete(timer); callback(); // The deadline timer fires before the poll.
+      assert.equal(scene.activeSpeech.seq, 1);
+      const [retry, retryCallback] = scheduled.entries().next().value;
+      scheduled.delete(retry); retryCallback(); // Even a retry sees the same clock instant.
+      assert.equal(scene.activeSpeech.seq, 1);
+      release(...[4, 5, 6].map(seq => message(seq, '2/broadcast')));
+      assert.equal(scene.activeSpeech.seq, 6);
+      assert.deepEqual(updates.map(update => update.seq), [1, 6]);
+      assert.deepEqual(updates.at(-1).entries, [1, 2, 3, 4, 5, 6]);
+    } finally {
+      globalThis.setTimeout = priorSet; globalThis.clearTimeout = priorClear;
+    }
+  });
+});
+
+test('each released batch repaints the scene even when the active caption stays unchanged', () => {
+  withSpeechClock(({scene, message, release, setNow}) => {
+    let paints = 0; scene.paint = () => paints++;
+    release(message(1, '1/broadcast'));
+    const before = paints;
+    setNow(500); release(message(2, '1/broadcast'));
+    assert.equal(scene.activeSpeech.seq, 1);
+    assert.ok(paints > before);
+  });
+});
+
+test('catch-up resumed after a hold preserves the short turn before joining held arrivals', () => {
+  withSpeechClock(({scene, updates, message, release, pump, setNow}) => {
+    release(message(1, '1/broadcast', 'x'.repeat(400)), message(2, '1/broadcast'), message(3, '1/broadcast'));
+    setNow(1000); release(...[4, 5, 6].map(seq => message(seq, '2/broadcast')));
+    assert.equal(scene.activeSpeech.seq, 6);
+    setNow(1500); scene.setSpeechPaused(true);
+    setNow(1600); release(...[7, 8, 9].map(seq => message(seq, '3/broadcast')));
+    setNow(5000); scene.setSpeechPaused(false);
+    assert.equal(scene.activeSpeech.seq, 6);
+    pump(6499); assert.equal(scene.activeSpeech.seq, 6);
+    pump(6500); assert.equal(scene.activeSpeech.seq, 9);
+    assert.deepEqual(updates.at(-1).entries, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+});
+
+test('a same-instant arrival reopens catch-up after the quiet deadline was processed', () => {
+  withSpeechClock(({scene, updates, message, release, pump, setNow}) => {
+    release(message(1, '1/broadcast', 'x'.repeat(400)), message(2, '1/broadcast'), message(3, '1/broadcast'));
+    setNow(1000); release(message(4, '2/broadcast'), message(5, '2/broadcast'),
+      message(6, '2/broadcast', 'x'.repeat(400)));
+    pump(3000); assert.equal(scene.speechCatchUpClosing, true);
+    release(message(7, '3/broadcast'));
+    assert.equal(scene.activeSpeech.seq, 7);
+    assert.equal(scene.speechCatchUpClosing, false);
+    assert.deepEqual(updates.at(-1).entries, [1, 2, 3, 4, 5, 6, 7]);
+  });
+});
+
+test('restoring an expired turn lets the next release join before choosing a successor', () => {
+  withSpeechClock(({scene, updates, message, release, setNow}) => {
+    release(...[1, 2, 3].map(seq => message(seq, '1/broadcast')));
+    setNow(2000); const snapshot = scene.snapshotSpeech();
+    scene.speechQueue.length = 0; scene.setActiveSpeech(null, true);
+    setNow(5000); scene.restoreSpeech(snapshot);
+    assert.equal(scene.activeSpeech.seq, 1);
+    release(...[4, 5, 6].map(seq => message(seq, '2/broadcast')));
+    assert.equal(scene.activeSpeech.seq, 6);
+    assert.deepEqual(updates.slice(-1)[0].entries, [1, 2, 3, 4, 5, 6]);
+  });
+});
+
+test('the timer advances just after an unopposed exact deadline', () => {
+  withSpeechClock(({scene, message, release, setNow}) => {
+    const priorSet = globalThis.setTimeout, priorClear = globalThis.clearTimeout;
+    const scheduled = new Map(); let id = 0;
+    globalThis.setTimeout = (callback, delay) => { scheduled.set(++id, {callback, delay}); return id; };
+    globalThis.clearTimeout = timer => scheduled.delete(timer);
+    const fire = () => {
+      const [timer, task] = scheduled.entries().next().value;
+      scheduled.delete(timer); task.callback(); return task.delay;
+    };
+    try {
+      release(message(1, '1/broadcast'), message(2, '1/broadcast'));
+      setNow(2000); fire(); assert.equal(scene.activeSpeech.seq, 1);
+      const pending = scheduled.values().next().value;
+      assert.equal(pending.delay, 1);
+      setNow(2001); fire(); assert.equal(scene.activeSpeech.seq, 2);
+    } finally {
+      globalThis.setTimeout = priorSet; globalThis.clearTimeout = priorClear;
+    }
+  });
+});
+
+test('a late batch schedules only the remaining time in the active turn', () => {
+  withSpeechClock(({scene, message, release, setNow}) => {
+    const priorSet = globalThis.setTimeout, priorClear = globalThis.clearTimeout;
+    const scheduled = new Map(); let id = 0;
+    globalThis.setTimeout = (callback, delay) => { scheduled.set(++id, {callback, delay}); return id; };
+    globalThis.clearTimeout = timer => scheduled.delete(timer);
+    try {
+      release(message(1, '1/broadcast', 'one two three four five six'), message(2, '1/broadcast'));
+      setNow(2190); release(message(3, '1/broadcast'));
+      assert.equal(scene.activeSpeech.seq, 1);
+      assert.equal(scheduled.values().next().value.delay, 60);
+    } finally {
+      globalThis.setTimeout = priorSet; globalThis.clearTimeout = priorClear;
+    }
+  });
+});

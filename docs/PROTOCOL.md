@@ -81,6 +81,16 @@ The powered side becomes visible to everyone once power transfers. The host
 publishes one broadcast phase before sealed commitment. No local controller
 chooses or corrects the models' actions.
 
+In a supported scripted spectator match, the viewer who starts the match
+with automatic voices enabled can hold the start of movement for spoken
+planning. Every completed communication phase publishes its public messages
+through the usual barrier, and the players can submit their commitments while
+the designated viewer reads them in order. The host releases the sealed plans
+when playback has finished or the applicable timeout expires. A line needs
+host approval before playback can start. That approval gives it a separate
+completion deadline so it can finish after the start window closes. Viewer
+acknowledgements stay outside player requests and physics state.
+
 The [adaptive schedule](REALTIME_DEMO.md#try-adaptive-action-windows) used
 offline and by the opt-in Two Route live comparison arms treats the advertised window length as a cap. The host can discard implicit
 neutral padding after six quiet ticks once all commands have elapsed and the

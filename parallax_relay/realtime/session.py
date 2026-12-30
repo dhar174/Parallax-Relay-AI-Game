@@ -29,6 +29,10 @@ from . import two_route
 from .wire import contract_identity
 
 
+PLANNING_SPEECH_SECONDS = 35.0
+PLANNING_SPEECH_PLAYBACK_SECONDS = 36.0
+
+
 class Session:
     def __init__(self, out: Path, mode, settings, *, profile=None, paced=True, latency='demo', run_id=None,
                  outer_deadline=None, trial: two_route.Trial | None = None, viable_route: str | None = None,
@@ -103,6 +107,13 @@ class Session:
             self.motion_limits = dict(movement=motion_rules(), max_commands=settings.max_commands)
         self._durable_view = self.world.snapshot() if mode != 'baseline' else None
         self._start_lock = Lock()
+        self._speech_lock = Lock()
+        self._speech_viewer = None
+        self._speech_pending: set[int] = set()
+        self._speech_deadline = None
+        self._speech_playback: tuple[int, float] | None = None
+        self._speech_move_by = 0.0
+        self._speech_played = self._speech_skipped = 0
         self._done = Event()
         self._closing = Event()
         self._thread = None
@@ -186,7 +197,14 @@ class Session:
         if kind == 'dialogue':
             data['source'] = ('reactive_local' if self.mode == 'manual'
                               else self._source(data['role'])['source'])
-        self.journal.emit(kind, **data)
+            with self._speech_lock:
+                row = self.journal.emit(kind, **data)
+                if self._speech_viewer:
+                    if self._speech_deadline is None:
+                        self._speech_deadline = time.monotonic() + PLANNING_SPEECH_SECONDS
+                    self._speech_pending.add(row['seq'])
+        else:
+            self.journal.emit(kind, **data)
         if kind == 'state':
             self._latest_view = data['world']
         if self.mode == 'manual' and kind == 'ready' and data.get('phase') == 'commit':
@@ -253,13 +271,74 @@ class Session:
             return {'ok': False, 'error': 'Manual input is available in a manual run.'}
         return self._controls.submit(data)
 
-    def start(self):
+    @property
+    def planning_speech_supported(self):
+        return self.mode in {'reactive', 'two-route', 'test'} and self.settings.clock_mode == 'freeze'
+
+    def start(self, *, speech_viewer=None):
         with self._start_lock:
             if self._thread is not None or self._closing.is_set():
                 return False
+            if self.planning_speech_supported:
+                self._speech_viewer = speech_viewer
             self._thread = Thread(target=self._worker, name='parallax-match', daemon=True)
             self._thread.start()
             return True
+
+    def planning_speech(self, viewer, *, seq=None, started=False, played=False):
+        with self._speech_lock:
+            if not self._speech_viewer or self._speech_viewer != viewer:
+                return False
+            if seq is None:
+                self._speech_viewer = None
+                return True
+            if not self._speech_pending or seq != min(self._speech_pending):
+                return False
+            now = time.monotonic()
+            if started:
+                deadline = now + PLANNING_SPEECH_PLAYBACK_SECONDS
+                if self._speech_playback or now >= self._speech_deadline or deadline > self._speech_move_by:
+                    return False
+                self._speech_playback = (seq, deadline)
+                return True
+            if self._speech_playback:
+                playing_seq, deadline = self._speech_playback
+                if seq != playing_seq or now >= deadline:
+                    return False
+                self._speech_playback = None
+            elif played or now >= self._speech_deadline:
+                return False
+            self._speech_pending.remove(seq)
+            if played:
+                self._speech_played += 1
+            else:
+                self._speech_skipped += 1
+            return True
+
+    async def _wait_for_planning_speech(self):
+        while True:
+            with self._speech_lock:
+                if self._speech_deadline is None:
+                    return
+                # A line already admitted to playback keeps its own deadline.
+                speech_deadline = self._speech_playback[1] if self._speech_playback else self._speech_deadline
+                remaining = min(self._speech_move_by, speech_deadline) - time.monotonic()
+                if not self._speech_pending or not self._speech_viewer or remaining <= 0:
+                    reason = 'completed'
+                    if not self._speech_viewer:
+                        reason = 'released'
+                    elif self._speech_pending:
+                        reason = 'timeout'
+                        self._speech_viewer = None
+                    played, skipped, outstanding = self._speech_played, self._speech_skipped, len(self._speech_pending)
+                    self._speech_pending.clear()
+                    self._speech_deadline = None
+                    self._speech_playback = None
+                    self._speech_played = self._speech_skipped = 0
+                    break
+            await asyncio.sleep(min(remaining, .025))
+        self.journal.private('planning_speech', reason=reason, played=played, skipped=skipped,
+                             outstanding=outstanding)
 
     def wait(self):
         self._done.wait()
@@ -292,6 +371,8 @@ class Session:
         deadline = self._started_at + self.settings.wall_seconds
         if self._outer_deadline is not None:
             deadline = min(deadline, self._outer_deadline)
+        # Preserve a full movement window before the overall wall-clock limit.
+        self._speech_move_by = deadline - self.settings.window_ticks / self.settings.tick_rate
         with self._start_lock:
             self._loop, self._task = asyncio.get_running_loop(), asyncio.current_task()
         reason, completed = 'internal_error', False
@@ -386,6 +467,7 @@ class Session:
                                          image_sha256=hashlib.sha256(sample.image_png).hexdigest())
                     self.emit('observation', role=role, window=window, tick=self.world.tick)
                 programs, _ = await self._coordinate(coordinator, observations, window, deadline)
+                await self._wait_for_planning_speech()
                 self.journal.private('private_notes', notes=coordinator.notes)
                 if self.world.momentum:
                     # Empty after coordination means no accepted plan. Explicit waits

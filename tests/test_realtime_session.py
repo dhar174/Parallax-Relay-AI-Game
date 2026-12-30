@@ -34,6 +34,87 @@ class RealtimeSessionTests(unittest.IsolatedAsyncioTestCase):
         config = Settings.offline().model_copy(update=settings)
         return driver.Session(self.out, 'reactive', config, paced=False)
 
+    async def test_designated_speech_delays_movement_after_commits_until_the_final_line(self):
+        session = await asyncio.to_thread(self.session, communication_rounds=1, max_windows=1)
+        self.addAsyncCleanup(asyncio.to_thread, session.close)
+        self.assertTrue(session.start(speech_viewer='designated-viewer'))
+        async with asyncio.timeout(5):
+            while not any(e['kind'] == 'phase_closed' and e['phase'] == 'commit'
+                          for e in session.events(0)['events']):
+                await asyncio.sleep(.02)
+        dialogue = [e for e in session.events(0)['events'] if e['kind'] == 'dialogue']
+        self.assertEqual([e['role'] for e in dialogue], list(ROLES))
+        self.assertFalse(session.planning_speech('other-viewer', seq=dialogue[0]['seq'], started=True))
+        self.assertFalse(session.planning_speech('other-viewer', seq=dialogue[0]['seq'], played=True))
+        for line in dialogue[:-1]:
+            self.assertTrue(session.planning_speech('designated-viewer', seq=line['seq'], started=True))
+            self.assertTrue(session.planning_speech('designated-viewer', seq=line['seq'], played=True))
+        self.assertFalse(session.planning_speech('designated-viewer', seq=dialogue[0]['seq'], played=True))
+        await asyncio.sleep(.1)
+        self.assertEqual(session.world.tick, 0)
+        self.assertFalse(any(e['kind'] == 'window_started' for e in session.events(0)['events']))
+        self.assertTrue(session.planning_speech('designated-viewer', seq=dialogue[-1]['seq'], started=True))
+        self.assertTrue(session.planning_speech('designated-viewer', seq=dialogue[-1]['seq'], played=True))
+        await asyncio.wait_for(asyncio.to_thread(session.wait), timeout=5)
+        self.assertGreater(session.world.tick, 0)
+        gate = next(e['data'] for e in records(self.out / 'private.jsonl') if e['kind'] == 'planning_speech')
+        self.assertEqual(gate, {'reason': 'completed', 'played': 3, 'skipped': 0, 'outstanding': 0})
+
+    async def test_playing_final_planning_line_can_finish_past_the_start_deadline(self):
+        session = await asyncio.to_thread(self.session, communication_rounds=1, max_windows=1)
+        self.addAsyncCleanup(asyncio.to_thread, session.close)
+        with patch.object(driver, 'PLANNING_SPEECH_SECONDS', 2):
+            self.assertTrue(session.start(speech_viewer='designated-viewer'))
+            async with asyncio.timeout(5):
+                while not any(e['kind'] == 'phase_closed' and e['phase'] == 'commit'
+                              for e in session.events(0)['events']):
+                    await asyncio.sleep(.02)
+            lines = [e['seq'] for e in session.events(0)['events'] if e['kind'] == 'dialogue']
+            self.assertEqual(len(lines), 3)
+            for seq in lines[:-1]:
+                self.assertTrue(session.planning_speech('designated-viewer', seq=seq, started=True))
+                self.assertTrue(session.planning_speech('designated-viewer', seq=seq, played=True))
+            self.assertTrue(session.planning_speech('designated-viewer', seq=lines[-1], started=True))
+            self.assertFalse(session.planning_speech('designated-viewer', seq=lines[-1], started=True))
+            await asyncio.sleep(2.1)
+            self.assertEqual(session.world.tick, 0)
+            self.assertTrue(session.planning_speech('designated-viewer', seq=lines[-1], played=True))
+            await asyncio.wait_for(asyncio.to_thread(session.wait), timeout=5)
+        self.assertGreater(session.world.tick, 0)
+        gate = next(e['data'] for e in records(self.out / 'private.jsonl') if e['kind'] == 'planning_speech')
+        self.assertEqual(gate, {'reason': 'completed', 'played': 3, 'skipped': 0, 'outstanding': 0})
+
+    async def test_planning_playback_that_never_finishes_cannot_stall_movement(self):
+        session = await asyncio.to_thread(self.session, communication_rounds=1, max_windows=1)
+        self.addAsyncCleanup(asyncio.to_thread, session.close)
+        with patch.object(driver, 'PLANNING_SPEECH_PLAYBACK_SECONDS', .35):
+            self.assertTrue(session.start(speech_viewer='designated-viewer'))
+            async with asyncio.timeout(5):
+                while not any(e['kind'] == 'phase_closed' and e['phase'] == 'commit'
+                              for e in session.events(0)['events']):
+                    await asyncio.sleep(.02)
+            first = next(e['seq'] for e in session.events(0)['events'] if e['kind'] == 'dialogue')
+            self.assertTrue(session.planning_speech('designated-viewer', seq=first, started=True))
+            self.assertEqual(session.world.tick, 0)
+            await asyncio.wait_for(asyncio.to_thread(session.wait), timeout=5)
+            self.assertFalse(session.planning_speech('designated-viewer', seq=first, played=True))
+        self.assertGreater(session.world.tick, 0)
+        gate = next(e['data'] for e in records(self.out / 'private.jsonl') if e['kind'] == 'planning_speech')
+        self.assertEqual(gate, {'reason': 'timeout', 'played': 0, 'skipped': 0, 'outstanding': 3})
+
+    async def test_unresponsive_planning_viewer_times_out_and_cannot_acknowledge_late(self):
+        session = await asyncio.to_thread(self.session, communication_rounds=1, max_windows=1)
+        self.addAsyncCleanup(asyncio.to_thread, session.close)
+        with patch.object(driver, 'PLANNING_SPEECH_SECONDS', .3):
+            self.assertTrue(session.start(speech_viewer='designated-viewer'))
+            await asyncio.wait_for(asyncio.to_thread(session.wait), timeout=5)
+        dialogue = [e for e in session.events(0)['events'] if e['kind'] == 'dialogue']
+        self.assertEqual(len(dialogue), 3)
+        self.assertFalse(session.planning_speech('designated-viewer', seq=dialogue[0]['seq'], played=True))
+        self.assertGreater(session.world.tick, 0)
+        gate = next(e['data'] for e in records(self.out / 'private.jsonl') if e['kind'] == 'planning_speech')
+        self.assertEqual(gate, {'reason': 'timeout', 'played': 0, 'skipped': 0, 'outstanding': 3})
+
     def test_circuit_relief_is_the_recorded_feed_for_the_requested_window(self):
         session = self.session()
         self.addCleanup(session.close)

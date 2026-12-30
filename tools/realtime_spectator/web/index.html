@@ -29,7 +29,7 @@
       </label>
       <details class="recording-picker">
         <summary>Watch a public recording</summary>
-        <p>Choose the match's <code>events.jsonl</code> file. It stays in this browser.</p>
+        <p>Choose the match's <code>events.jsonl</code> file. The file stays in this browser. OpenAI receives individual dialogue lines only if you allow speech for this recording.</p>
         <label>Public recording <input id="replay-file" type="file" accept=".jsonl,application/x-ndjson"></label>
         <p id="replay-feedback" role="status"></p>
         <section id="transition-details" hidden><h3>Replay diagnostics</h3><ul></ul></section>
@@ -43,6 +43,26 @@
       </details>
       <p id="start-feedback" class="feedback" role="status" hidden></p>
       <p id="result" class="result" role="status" hidden></p>
+      <details id="voice-settings" class="voice-settings">
+        <summary>Character voices</summary>
+        <p>AI-generated voices. Audio starts off. Local voices require no account.</p>
+        <div class="voice-actions">
+          <label for="voice-provider">Speech provider</label>
+          <select id="voice-provider"><option value="local">Local device</option><option value="openai" disabled>OpenAI Realtime</option></select>
+          <button id="voice-enable" type="button" aria-pressed="false">Enable voices</button>
+          <button id="voice-import" type="button" aria-pressed="false" hidden>Allow this recording</button>
+        </div>
+        <p id="voice-availability"></p>
+        <p id="planning-voice-note" hidden>Start with voices enabled to hear planning lines before movement. Lines have 35 seconds to start, and any line already playing can finish.</p>
+        <div class="voice-assignments">
+          <label for="voice-spectra">SPECTRA</label><select id="voice-spectra"></select>
+          <button data-voice-preview="SPECTRA" type="button" aria-label="Preview SPECTRA">Preview</button>
+          <label for="voice-pyra">PYRA</label><select id="voice-pyra"></select>
+          <button data-voice-preview="PYRA" type="button" aria-label="Preview PYRA">Preview</button>
+          <label for="voice-flux">FLUX</label><select id="voice-flux"></select>
+          <button data-voice-preview="FLUX" type="button" aria-label="Preview FLUX">Preview</button>
+        </div>
+      </details>
       <div class="scene-panel">
         <div class="scene-tools">
           <label class="feed-picker"><span class="visually-hidden">Choose view</span>
@@ -76,6 +96,10 @@
             </div>
             <div id="bubbles" aria-hidden="true"></div>
           </div>
+          <section id="caption-history" aria-labelledby="caption-history-heading" hidden>
+            <h3 id="caption-history-heading">Earlier captions</h3>
+            <div class="caption-history-list" role="region" aria-label="Earlier captions by window and phase" tabindex="0"></div>
+          </section>
           <p id="stage-thinking" hidden aria-hidden="true"></p>
           <div id="stage-controls" class="speech-tools" role="group" aria-label="Stage controls">
             <div class="camera-control">
@@ -86,8 +110,10 @@
               </select>
               <button id="stage-fullscreen" type="button">Fullscreen</button>
             </div>
-            <button id="read-speech" type="button" aria-haspopup="dialog" disabled>Read speech</button>
-            <button id="speech-pause" type="button">Pause scrolling</button>
+            <button id="read-speech" type="button" aria-haspopup="dialog" disabled>Read latest</button>
+            <button id="speech-latest" type="button" aria-haspopup="dialog" disabled>Jump to latest</button>
+            <button id="speech-pause" type="button" aria-pressed="false">Pause captions</button>
+            <button id="speech-step" type="button" aria-disabled="true">Next caption</button>
             <div class="speech-size-control">
               <label for="speech-size">Text size</label>
               <select id="speech-size">
@@ -95,17 +121,32 @@
               </select>
             </div>
             <p id="stage-mode-note" role="status" hidden></p>
+            <div id="voice-stage-actions" class="voice-actions" role="group" aria-label="Voice playback" hidden>
+              <button data-voice-mute type="button" aria-pressed="false">Mute</button>
+              <button data-voice-stop type="button">Stop speech</button>
+              <label>Volume <input data-voice-volume type="range" min="0" max="100" value="70"></label>
+              <span id="voice-status" role="status"></span>
+            </div>
           </div>
           <dialog id="speech-reader" aria-labelledby="speech-reader-title">
             <div class="speech-reader-head">
               <h3 id="speech-reader-title">Public speech</h3>
-              <form method="dialog"><button autofocus>Close</button></form>
+              <form method="dialog"><button autofocus>Return to conversation</button></form>
             </div>
             <p id="speech-reader-label" aria-live="polite"></p>
+            <p id="reader-announcements" class="visually-hidden" aria-live="polite" aria-atomic="true"></p>
             <div id="speech-reader-text" tabindex="0" role="region" aria-label="Complete message" dir="auto"></div>
             <div class="speech-reader-nav">
               <button id="speech-previous" type="button">Previous</button>
               <button id="speech-next" type="button">Next</button>
+              <button id="speech-reader-latest" type="button">Jump to latest</button>
+            </div>
+            <div id="voice-reader-actions" class="voice-actions" role="group" aria-label="Voice playback" hidden>
+              <button id="voice-read" type="button">Read aloud</button>
+              <button data-voice-mute type="button" aria-pressed="false">Mute</button>
+              <button data-voice-stop type="button">Stop speech</button>
+              <label>Volume <input data-voice-volume type="range" min="0" max="100" value="70"></label>
+              <span id="voice-reader-status" role="status"></span>
             </div>
           </dialog>
           <p id="scene-description" class="visually-hidden">The room has not sent a world sample yet.</p>

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from decimal import Decimal
 from datetime import datetime, timezone
+from getpass import getpass, GetPassWarning
 import json
 import math
 import os
@@ -12,6 +13,7 @@ import sys
 from threading import Thread, Timer
 from time import monotonic
 from uuid import uuid4
+import warnings
 
 from pydantic import ValidationError
 
@@ -25,6 +27,7 @@ from .observations import observe
 from .physics import initial_world
 from .recovery import interruption_receipt, save_receipt
 from .server import SpectatorServer, serve
+from .speech import MODEL as SPEECH_MODEL, SPEECH_KEY_ENV, OpenAISpeech, SpeechLimits, SpeechService
 from . import two_route
 from .settings import (COMPARISON_ARMS, LIVE_PROFILE_NAMES, RELAY_PROFILE, RELAY_WINDOWS,
                        TWO_ROUTE_PROFILE, TWO_ROUTE_PROFILES, Settings, comparison_options,
@@ -91,7 +94,8 @@ def _parent_control(session, cleanup_seconds):
 
 
 def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *, outer_deadline=None,
-         trial=None, viable_route=None, adaptive=False, discussion=None, compact=False, comparison_arm=None):
+         trial=None, viable_route=None, adaptive=False, discussion=None, compact=False, comparison_arm=None,
+         speech=None):
     from .session import Session
     session = Session(out, mode, settings, profile=profile, latency=latency,
                       run_id=run_id, outer_deadline=outer_deadline, trial=trial, viable_route=viable_route,
@@ -106,7 +110,7 @@ def _run(out, mode, settings, profile, spectate, latency='demo', run_id=None, *,
             print(f'Recording: {destination.resolve()}', flush=True)
             return replacement
 
-        serve(session, new_session=new_session)
+        serve(session, new_session=new_session, speech=speech)
         return 0
     try:
         if mode == 'live':
@@ -148,7 +152,7 @@ def _offline_settings(mode, *, trial=None, discussion=None, overrides=None):
     return Settings.model_validate(defaults)
 
 
-def _play_offline(out: Path, *, open_browser: bool) -> int:
+def _play_offline(out: Path, *, open_browser: bool, speech=None) -> int:
     from .session import Session
 
     def create(room, destination):
@@ -170,7 +174,7 @@ def _play_offline(out: Path, *, open_browser: bool) -> int:
 
     serve(create('raised-span', out), ready=open_viewer if open_browser else None,
           room_sessions={'raised-span': lambda: next_session('raised-span'),
-                         'relay-walk': lambda: next_session('relay-walk')})
+                         'relay-walk': lambda: next_session('relay-walk')}, speech=speech)
     return 0
 
 
@@ -221,6 +225,13 @@ def main(argv=None):
                         help='Select a bounded Two Route live latency comparison arm.')
     parser.add_argument('--spectate', action='store_true', help='Wait for Start in the interactive loopback viewer.')
     parser.add_argument('--no-browser', action='store_true', help='Print the --play URL without opening a browser.')
+    parser.add_argument('--speech-provider', choices=('openai',),
+                        help='Offer optional OpenAI Realtime speech in the offline spectator.')
+    parser.add_argument('--speech-model', choices=(SPEECH_MODEL,))
+    parser.add_argument('--speech-key', choices=('prompt', 'env'),
+                        help='Use masked session-only entry (default) or ' + SPEECH_KEY_ENV + '.')
+    parser.add_argument('--speech-max-requests', type=int)
+    parser.add_argument('--speech-max-microdollars', type=int, metavar='USD_MILLIONTHS')
     parser.add_argument('--out', type=Path, help='Fresh recording directory.')
     parser.add_argument('--clock', dest='clock_mode', choices=('freeze', 'continue'))
     parser.add_argument('--window-ticks', type=int)
@@ -295,7 +306,13 @@ def main(argv=None):
         parser.error('Manual controls require --spectate')
     if args.latency == 'historical' and args.offline != 'test':
         parser.error('--latency historical requires --offline test')
+    speech_options = (args.speech_model, args.speech_key, args.speech_max_requests, args.speech_max_microdollars)
+    if not args.speech_provider and any(option is not None for option in speech_options):
+        parser.error('Speech configuration requires --speech-provider openai')
+    if args.speech_provider and not (args.play or args.offline and args.spectate):
+        parser.error('OpenAI speech is available only with --play or --offline with --spectate')
     try:
+        speech = _launcher_speech(args)
         if args.verify_record:
             print(json.dumps(replay(args.verify_record), indent=2))
             return 0
@@ -307,7 +324,7 @@ def main(argv=None):
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
         out = args.out or Path('runs') / f'realtime_{stamp}_{uuid4().hex[:8]}'
         if args.play:
-            return _play_offline(out, open_browser=not args.no_browser)
+            return _play_offline(out, open_browser=not args.no_browser, speech=speech)
         if args.rehearse_relay:
             profile = load_profile(args.profile)
             return _run(out, 'relay-test', profile.settings, profile, args.spectate,
@@ -353,12 +370,30 @@ def main(argv=None):
         trial = Trial(**trial_options) if args.offline == 'two-route' else None
         settings = _offline_settings(args.offline, trial=trial, discussion=args.discussion, overrides=overrides)
         return _run(out, args.offline, settings, None, args.spectate, args.latency,
-                    trial=trial, adaptive=args.adaptive, discussion=args.discussion, compact=args.compact)
+                    trial=trial, adaptive=args.adaptive, discussion=args.discussion, compact=args.compact,
+                    speech=speech)
     except KeyboardInterrupt:
         return 130
     except (ConfigError, ValueError, ValidationError, OSError, RuntimeError, KeyError) as exc:
         print(f'Local configuration, recording or verification failed ({type(exc).__name__}).', file=sys.stderr)
         return 2
+
+
+def _launcher_speech(args):
+    if not args.speech_provider:
+        return None
+    limits = SpeechLimits(args.speech_model or SPEECH_MODEL, args.speech_max_requests,
+                          args.speech_max_microdollars)
+    if args.speech_key == 'env':
+        key = os.environ.get(SPEECH_KEY_ENV, '').strip()
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', GetPassWarning)
+            try:
+                key = getpass('Optional OpenAI speech key (Enter to leave missing): ').strip()
+            except (GetPassWarning, EOFError, OSError):
+                key = ''
+    return SpeechService(OpenAISpeech(key, limits.model), limits)
 
 
 if __name__ == '__main__':
