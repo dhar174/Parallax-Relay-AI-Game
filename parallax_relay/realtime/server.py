@@ -12,10 +12,12 @@ from typing import Protocol
 
 from ..illustration import RUNTIME_ART_FILES, runtime_art_bytes
 from ..protocol import MAX_REPLY_CHARS, ROLES, _unique_object
+from .speech import SpeechError, SpeechService, valid_id
 
 
 ASSET_ROOT = Path(__file__).resolve().parents[2] / 'tools' / 'realtime_spectator'
 WEB_FILES = {'index.html', 'app.js', 'manual.js', 'presentation.js', 'replay.js', 'scene.js', 'motion.js', 'style.css'}
+WEB_FILES.update(('voice-controls.js', 'voice-playback.js'))
 ART_FILES = RUNTIME_ART_FILES | {f'animations/sheets/{role.lower()}-motion.png' for role in ROLES} | {
     'animations/manifest.json', *(f'{role.lower()}-idle.png' for role in ROLES)}
 MEDIA_TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript',
@@ -42,10 +44,14 @@ class SpectatorServer(ThreadingHTTPServer):
 
     def __init__(self, session: SpectatorSession, host: str = '127.0.0.1', port: int = 0,
                  *, new_session: Callable[[], SpectatorSession] | None = None,
-                 room_sessions: dict[str, Callable[[], SpectatorSession]] | None = None):
+                 room_sessions: dict[str, Callable[[], SpectatorSession]] | None = None,
+                 speech: SpeechService | None = None):
         if host not in ('127.0.0.1', 'localhost'):
             raise ValueError('The spectator requires the IPv4 loopback address.')
         self.session = session
+        self.speech = speech
+        if self.speech is not None:
+            self.speech.set_run(session.status()['run_id'])
         self._room_sessions = room_sessions or {}
         self._room = next(iter(self._room_sessions), None)
         self.new_session = self._room_sessions[self._room] if self._room else new_session
@@ -61,6 +67,10 @@ class SpectatorServer(ThreadingHTTPServer):
         with self._controls:
             status = self.session.status()
             public = {key: status[key] for key in PUBLIC_STATUS_FIELDS if key in status}
+            if self.speech is not None:
+                public['speech'] = self.speech.status()
+            if getattr(self.session, 'planning_speech_supported', False):
+                public['planning_speech'] = True
             if self.new_session is not None and status['mode'] in OFFLINE_MODES:
                 public['restart_available'] = True
             if self._room is not None:
@@ -74,6 +84,13 @@ class SpectatorServer(ThreadingHTTPServer):
             session = self.session
             status = session.status()
             mode = status['mode']
+            if route == '/api/planning-speech':
+                if data['run_id'] != status['run_id'] or not getattr(session, 'planning_speech_supported', False):
+                    return 409, {'error': 'The planning speech session has changed.'}
+                if session.planning_speech(data['viewer'], seq=data.get('seq'),
+                                           started=data.get('started', False), played=data.get('played', False)):
+                    return 200, {'ok': True}
+                return 409, {'error': 'This viewer or planning line is no longer active.'}
             if route in ('/api/start', '/api/restart', '/api/room'):
                 if 'run_id' not in data:
                     if route != '/api/start' or self.new_session is not None:
@@ -93,12 +110,16 @@ class SpectatorServer(ThreadingHTTPServer):
                     return 200, {'run_id': status['run_id']}
                 replacement = factory()
                 session.close()
-                self.session, self._room, self.new_session = replacement, room, factory
+                self._replace_session(replacement)
+                self._room, self.new_session = room, factory
                 return 200, {'run_id': replacement.status()['run_id']}
             if route == '/api/start':
                 if mode not in OFFLINE_MODES:
                     return 403, {'error': 'The browser can start only an offline session.'}
-                if session.start():
+                viewer = data.get('speech_viewer')
+                if viewer and not getattr(session, 'planning_speech_supported', False):
+                    return 409, {'error': 'This session cannot wait for planning speech.'}
+                if (session.start(speech_viewer=viewer) if viewer else session.start()):
                     return 200, {'started': True}
                 return 409, {'error': 'This session has already started.'}
             if route == '/api/restart':
@@ -114,7 +135,7 @@ class SpectatorServer(ThreadingHTTPServer):
                     if session.status()['status'] != 'ended':
                         return 409, {'error': 'The previous match is still stopping. Try again shortly.'}
                 replacement = self.new_session()
-                self.session = replacement
+                self._replace_session(replacement)
                 if play_again and not replacement.start():
                     return 409, {'error': 'The new match could not start. Select Start match to try again.'}
                 return 200, {'run_id': replacement.status()['run_id']}
@@ -125,8 +146,24 @@ class SpectatorServer(ThreadingHTTPServer):
         verdict = session.submit(data)
         return (200 if verdict['ok'] else 409), verdict
 
+    def _replace_session(self, replacement: SpectatorSession) -> None:
+        # Called under _controls. Invalidate consent before publishing the replacement.
+        if self.speech is not None:
+            self.speech.set_run(replacement.status()['run_id'])
+        self.session = replacement
+
+    def released_speech(self, run_id: str, seq: int, role: str) -> str | None:
+        session = self.session
+        page = session.events(seq - 1)
+        if page['run_id'] != run_id or session is not self.session:
+            return None
+        return next((row.get('text') for row in page['events']
+                     if row.get('kind') == 'dialogue' and row.get('seq') == seq and row.get('role') == role), None)
+
     def server_close(self) -> None:
         super().server_close()
+        if self.speech is not None:
+            self.speech.close()
         with self._controls:
             if not self._closed:
                 self._closed = True
@@ -159,7 +196,7 @@ class SpectatorHandler(BaseHTTPRequestHandler):
                 self.send_header('X-Frame-Options', 'DENY')
                 self.send_header('Content-Security-Policy',
                                  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                                 "img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; "
+                                 "img-src 'self' blob:; media-src blob:; connect-src 'self'; frame-ancestors 'none'; "
                                  "base-uri 'none'; form-action 'none'")
             self.end_headers()
             if body:
@@ -293,7 +330,7 @@ class SpectatorHandler(BaseHTTPRequestHandler):
         if not self._allowed(token=True):
             self._error(403, 'Session rejected.')
             return
-        if self.path not in ('/api/start', '/api/restart', '/api/plan', '/api/room'):
+        if self.path not in ('/api/start', '/api/restart', '/api/plan', '/api/room', '/api/speech', '/api/planning-speech'):
             self._error(404, 'Not found.')
             return
         try:
@@ -301,13 +338,40 @@ class SpectatorHandler(BaseHTTPRequestHandler):
         except (OSError, ValueError, RecursionError):
             self._error(400, 'Expected a bounded UTF-8 JSON object with a valid length.')
             return
+        if self.path == '/api/speech':
+            if self.server.speech is None:
+                self._error(404, 'OpenAI speech is not configured in this launcher.')
+                return
+            try:
+                audio = self.server.speech.dispatch(body, self.server.released_speech)
+                if audio is None:
+                    self._json(200, {'ok': True})
+                else:
+                    self._send(200, audio, 'audio/wav')
+            except SpeechError as exc:
+                self._error(exc.status, str(exc))
+            except (OSError, RuntimeError, ValueError, KeyError):
+                self._error(503, 'Speech is unavailable.')
+            return
         if self.path in ('/api/start', '/api/restart'):
             fields = {'run_id'}
             if self.path == '/api/restart' and 'start' in body and type(body['start']) is bool:
                 fields.add('start')
-            valid_id = body.keys() == fields and isinstance(body['run_id'], str) and bool(body['run_id'])
-            if not (valid_id or self.path == '/api/start' and not body):
+            if self.path == '/api/start' and valid_id(body.get('speech_viewer')):
+                fields.add('speech_viewer')
+            valid_start = body.keys() == fields and isinstance(body['run_id'], str) and bool(body['run_id'])
+            if not (valid_start or self.path == '/api/start' and not body):
                 self._error(400, 'Expected the current match ID.')
+                return
+        if self.path == '/api/planning-speech':
+            identity = {'run_id', 'viewer'}
+            line = identity | {'seq'}
+            valid_line = (type(body.get('seq')) is int and 0 < body['seq'] < 2**53
+                          and ((body.keys() == line | {'started'} and body['started'] is True)
+                               or (body.keys() == line | {'played'} and type(body['played']) is bool)))
+            if (not valid_id(body.get('run_id')) or not valid_id(body.get('viewer'))
+                    or (body.keys() != identity and not valid_line)):
+                self._error(400, 'Expected the planning viewer and optional playback progress.')
                 return
         if self.path == '/api/room' and (
                 body.keys() != {'run_id', 'room_id'}
@@ -332,9 +396,11 @@ class SpectatorHandler(BaseHTTPRequestHandler):
 def serve(session: SpectatorSession, host: str = '127.0.0.1', port: int = 0,
           ready: Callable[[str], None] | None = None, *,
           new_session: Callable[[], SpectatorSession] | None = None,
-          room_sessions: dict[str, Callable[[], SpectatorSession]] | None = None) -> None:
+          room_sessions: dict[str, Callable[[], SpectatorSession]] | None = None,
+          speech: SpeechService | None = None) -> None:
     """Publish the bound URL before accepting controls; keep serving after the run ends."""
-    with SpectatorServer(session, host, port, new_session=new_session, room_sessions=room_sessions) as server:
+    with SpectatorServer(session, host, port, new_session=new_session, room_sessions=room_sessions,
+                         speech=speech) as server:
         print(f'Open {server.url} in your browser.', flush=True)
         try:
             if ready is not None:

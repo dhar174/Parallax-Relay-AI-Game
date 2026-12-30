@@ -16,6 +16,10 @@ const finite = Number.isFinite;
 const BUBBLE_INSET = 6;
 const BUBBLE_GAP = 5;
 const WORDS_PER_MINUTE = 160;
+const SHORT_HOLD = 2000;
+const MAX_SPEECH_HOLD = 6000;
+const CATCH_UP_WAIT = 3000;
+const CATCH_UP_QUIET = 2000;
 const ROOM = {left: -.95, right: 12.95, bottom: -2.25, top: 3.5};
 
 // Presentation time is deliberately independent of simulation ticks, connection
@@ -54,10 +58,10 @@ function make(tag, className, parent) {
   return node;
 }
 
-function readingDuration(text) {
+function readingDuration(text, shortHold) {
   const words = text.match(/\S+/gu) || [];
   const units = words.reduce((total, word) => total + Math.ceil(Array.from(word).length / 16), 0);
-  return Math.max(2000, units * 60_000 / WORDS_PER_MINUTE);
+  return Math.min(MAX_SPEECH_HOLD, Math.max(shortHold, units * 60_000 / WORDS_PER_MINUTE));
 }
 
 // The same function can take elapsed time and duration from a future audio player.
@@ -115,16 +119,20 @@ export class Scene {
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)');
     this.speechQueue = [];
     this.activeSpeech = null;
+    this.planningSpeech = false;
+    this.speechShortHold = SHORT_HOLD;
+    this.speechCatchUpEntries = null;
+    this.speechCatchUpLastArrival = null;
+    this.speechCatchUpClosing = false;
+    this.speechCatchUpResumeHold = false;
     this.speechTimer = 0;
     this.speechPausedAt = null;
     this.speechPausedTotal = 0;
     this.speechUserPaused = false;
     this.speechReplayPaused = false;
-    this.pauseButton = document.querySelector('#speech-pause');
     this.positionText = new Map();
     this.cues = new Map();
     this.thinking = new Set();
-    this.reactionStarted = null;
     this.batching = false;
     this.frame = 0;
     this.lastPaint = 0;
@@ -155,6 +163,9 @@ export class Scene {
       const blink = make('span', 'robot-blink', mark);
       const detail = make('span', 'robot-detail', mark);
       blink.hidden = detail.hidden = true;
+      const attentionMark = make('span', 'attention-mark', mark);
+      attentionMark.hidden = true;
+      attentionMark.setAttribute('aria-hidden', 'true');
       const thought = make('span', 'thought-badge', mark);
       thought.textContent = '…';
       thought.hidden = true;
@@ -170,21 +181,18 @@ export class Scene {
       thinking.textContent = ' · thinking';
       thinking.hidden = true;
       thinking.setAttribute('aria-hidden', 'true');
+      const context = make('span', 'bubble-context', bubble);
+      context.hidden = true;
       const message = make('span', 'bubble-message', bubble);
       message.dir = 'auto';
       message.hidden = true;
-      this.actors[role] = {mark, art, effect, blink, detail, thought, leader, bubble, message, thinking};
+      this.actors[role] = {mark, art, effect, blink, detail, thought, attentionMark, leader, bubble, context, message, thinking};
       mark.hidden = bubble.hidden = leader.hidden = true;
     }
     this.resize = new ResizeObserver(() => this.paint(true));
     this.resize.observe(this.stage);
     this.resize.observe(this.scroll);
-    this.reduced.addEventListener('change', () => {
-      this.setSpeechPaused(this.reduced.matches);
-      this.paint(true);
-    });
-    this.setSpeechPaused(this.reduced.matches);
-    this.pauseButton.addEventListener('click', () => this.setSpeechPaused(!this.speechUserPaused));
+    this.reduced.addEventListener('change', () => this.paint(true));
     document.querySelector('#speech-size').addEventListener('change', event => {
       this.stageShell.dataset.speechSize = event.target.value;
       this.paint(true);
@@ -248,6 +256,7 @@ export class Scene {
     this.stateTick = null;
     this.sceneryKey = null;
     this.motion.reset();
+    this.machineActions?.clear();
     this.motion.pause(this.speechReplayPaused);
     this.momentum = false;
     this.canvas.hidden = true;
@@ -256,11 +265,14 @@ export class Scene {
     cancelAnimationFrame(this.cameraAnimation);
     this.cameraAnimation = 0;
     this.speechQueue.length = 0;
+    this.speechCatchUpEntries = null;
+    this.speechCatchUpLastArrival = null;
+    this.speechCatchUpClosing = false;
+    this.speechCatchUpResumeHold = false;
     clearTimeout(this.speechTimer);
     this.speechTimer = 0;
-    this.setActiveSpeech(null);
+    this.setActiveSpeech(null, true);
     this.clearThinking();
-    this.reactionStarted = null;
     this.cues.clear();
     this.stage.removeAttribute('data-tick');
     document.querySelector('#await-scene').hidden = false;
@@ -326,6 +338,11 @@ export class Scene {
       if (event[key] !== undefined) robot[key] = event[key];
     }
     if (this.world.tick > event.tick) return;
+    if (!this.historical && ['vented', 'relay_vented', 'rerouted', 'relay_powered'].includes(event.event_kind)) {
+      this.machineActions ??= new Map();
+      this.machineActions.set(role, this.motion.now() + (event.event_kind.endsWith('vented') ? 600 : 850));
+      this.acknowledging?.eligible.delete(role);
+    } else if (['fell', 'respawn'].includes(event.event_kind)) this.machineActions?.delete(role);
     if (!this.momentum && !this.historical && (event.event_kind === 'takeoff' || event.event_kind === 'landing')) {
       this.cues.set(role, {pose: event.event_kind, tick: event.tick, until: this.clock.now() + 100});
       clearTimeout(this.frame); this.frame = 0;
@@ -344,30 +361,87 @@ export class Scene {
   }
 
   queueSpeech(message) {
-    this.speechQueue.push(message);
+    // The presentation clock freezes while either caption or recording pause is
+    // active, so arrivals during a hold accrue no artificial waiting time.
+    if (this.speechPausedAt !== null && this.speechCatchUpEntries &&
+        this.activeSpeech && this.activeSpeech.duration <= 2500) this.speechCatchUpResumeHold = true;
+    this.speechQueue.push({...message, queuedAt: this.speechTime()});
   }
 
   releaseSpeech() {
-    if (!this.activeSpeech && this.speechQueue.length) this.updateSpeechScroll();
-    else this.paint(true);
+    // Apply a whole poll before deciding whether a deadline starts a new turn.
+    this.updateSpeechScroll();
+    // World and pose updates were batched too, even when speech did not change.
+    this.paint(true);
   }
 
-  setActiveSpeech(next) {
+  makeActiveSpeech(message, now, catchUp = false) {
+    const hold = clamp(this.speechShortHold ?? SHORT_HOLD, 1500, 2500);
+    return {...message, start: now, duration: readingDuration(message.text, hold), catchUp};
+  }
+
+  setActiveSpeech(next, silent = false) {
     if (this.activeSpeech) {
-      const {message, bubble} = this.actors[this.activeSpeech.role];
-      message.hidden = true;
-      message.textContent = '';
-      bubble.classList.remove('speaking');
+      const actor = this.actors[this.activeSpeech.role];
+      delete actor.bubble.dataset.dismissing;
+      actor.message.hidden = true;
+      actor.message.textContent = '';
+      actor.context.hidden = true;
+      actor.context.textContent = '';
+      for (const key of ['seq', 'sourceId', 'window', 'phase']) delete actor.message.dataset[key];
     }
     this.activeSpeech = next;
-    this.reactionStarted = next && !this.historical ? this.speechTime() : null;
-    this.onSpeakerChange?.(next?.role ?? null);
-    if (!next) return;
-    const {message, bubble} = this.actors[next.role];
-    message.textContent = next.text;
-    message.hidden = false;
-    message.scrollTop = 0;
-    bubble.classList.add('speaking');
+    if (next) {
+      const {message, context} = this.actors[next.role];
+      message.textContent = next.text;
+      message.hidden = false;
+      message.scrollTop = 0;
+      context.textContent = next.title || '';
+      context.hidden = !next.title;
+      for (const key of ['seq', 'sourceId', 'window', 'phase']) {
+        if (next[key] != null) message.dataset[key] = String(next[key]);
+      }
+    }
+    const historical = this.historical;
+    if (silent) this.historical = true;
+    try { this.updateSpeechAttention(); }
+    finally { this.historical = historical; }
+    this.onSpeakerChange?.(next?.role ?? null, next, this.speechCatchUpEntries?.slice() ?? null,
+      !silent && !historical);
+  }
+
+  // A same-source cursor rebuild retains queued lines and freezes presentation time.
+  snapshotSpeech() {
+    const now = this.speechTime();
+    return {
+      active: this.activeSpeech && {...this.activeSpeech},
+      elapsed: this.activeSpeech ? now - this.activeSpeech.start : 0,
+      queue: this.speechQueue.map(message => ({message: {...message}, waited: now - message.queuedAt})),
+      catchUpEntries: this.speechCatchUpEntries?.map(message => ({...message})) ?? null,
+      quietElapsed: this.speechCatchUpEntries ? now - this.speechCatchUpLastArrival : 0,
+      catchUpClosing: this.speechCatchUpClosing,
+      catchUpResumeHold: this.speechCatchUpResumeHold,
+    };
+  }
+
+  restoreSpeech(snapshot) {
+    const now = this.speechTime();
+    this.speechQueue.splice(0, this.speechQueue.length, ...snapshot.queue.map(({message, waited}) =>
+      ({...message, queuedAt: now - waited})));
+    this.speechCatchUpEntries = snapshot.catchUpEntries?.map(message => ({...message})) ?? null;
+    this.speechCatchUpLastArrival = this.speechCatchUpEntries ? now - snapshot.quietElapsed : null;
+    this.speechCatchUpClosing = snapshot.catchUpClosing;
+    this.speechCatchUpResumeHold = snapshot.catchUpResumeHold;
+    const active = snapshot.active ? {...snapshot.active, start: now - snapshot.elapsed} : null;
+    if (this.speechCatchUpEntries && active) this.speechCatchUpEntries[this.speechCatchUpEntries.length - 1] = active;
+    this.setActiveSpeech(active, true);
+    this.paint(true);
+    // Allow newly eligible lines to join the release batch before advancing an
+    // expired restored turn.
+    clearTimeout(this.speechTimer);
+    this.speechTimer = 0;
+    this.paintSpeechScroll();
+    this.scheduleSpeech();
   }
 
   speechTime() {
@@ -375,48 +449,155 @@ export class Scene {
   }
 
   setSpeechPaused(paused) {
-    this.speechUserPaused = paused;
+    this.speechUserPaused = Boolean(paused);
     this.syncSpeechPause();
   }
 
   setReplayPaused(paused) {
     this.motion.pause(paused);
-    this.speechReplayPaused = paused;
+    this.speechReplayPaused = Boolean(paused);
     this.syncSpeechPause();
   }
 
   syncSpeechPause() {
     const paused = this.speechUserPaused || this.speechReplayPaused;
+    if (paused && this.activeSpeech) delete this.actors[this.activeSpeech.role].bubble.dataset.dismissing;
     if (paused) this.speechPausedAt ??= this.clock.now();
     else if (this.speechPausedAt !== null) {
       this.speechPausedTotal += this.clock.now() - this.speechPausedAt;
       this.speechPausedAt = null;
     }
-    this.pauseButton.textContent = this.speechUserPaused ? 'Resume scrolling' : 'Pause scrolling';
     this.updateSpeechScroll();
+  }
+
+  stepSpeech() {
+    // Recording pause owns the replay clock; manual caption stepping is only
+    // available during a separate explicit caption hold.
+    if (!this.speechUserPaused || this.speechReplayPaused || !this.speechQueue.length) return;
+    this.speechCatchUpEntries = null;
+    this.speechCatchUpLastArrival = null;
+    this.speechCatchUpClosing = false;
+    this.speechCatchUpResumeHold = false;
+    this.setActiveSpeech(this.makeActiveSpeech(this.speechQueue.shift(), this.speechTime()));
+    this.paint(true);
   }
 
   updateSpeechScroll() {
     clearTimeout(this.speechTimer);
     this.speechTimer = 0;
+    if (this.planningSpeech) {
+      this.paintSpeechScroll();
+      return;
+    }
     const now = this.speechTime();
+    if (this.speechPausedAt !== null) {
+      this.paint(true);
+      return;
+    }
+
+    if (this.speechCatchUpEntries) {
+      const resumeHold = this.speechCatchUpResumeHold && this.speechQueue.length;
+      if (resumeHold && now - this.activeSpeech.start < this.activeSpeech.duration) {
+        this.paintSpeechScroll();
+        this.scheduleSpeech();
+        return;
+      }
+      if (resumeHold) {
+        // Lines received during a hold join after the remaining short turn.
+        this.speechCatchUpClosing = false;
+        this.speechCatchUpLastArrival = now;
+      }
+      this.speechCatchUpResumeHold = false;
+      const quietFor = now - this.speechCatchUpLastArrival;
+      if (this.speechQueue.length && quietFor <= CATCH_UP_QUIET) {
+        this.speechCatchUpClosing = false;
+        this.speechCatchUpEntries.push(...this.speechQueue.splice(0));
+        this.speechCatchUpLastArrival = now;
+        const last = this.speechCatchUpEntries.length - 1;
+        const next = this.makeActiveSpeech(this.speechCatchUpEntries[last], now, true);
+        this.speechCatchUpEntries[last] = next;
+        this.setActiveSpeech(next);
+        this.paint(true);
+      } else if (quietFor >= CATCH_UP_QUIET) {
+        this.speechCatchUpClosing = true;
+      }
+      if (!this.speechCatchUpClosing || now - this.activeSpeech.start < this.activeSpeech.duration) {
+        this.paintSpeechScroll();
+        this.scheduleSpeech();
+        return;
+      }
+      this.speechCatchUpEntries = null;
+      this.speechCatchUpLastArrival = null;
+      this.speechCatchUpClosing = false;
+    }
+
     const speech = this.activeSpeech;
-    if (!speech || now - speech.start >= speech.duration) {
+    const expired = speech && now - speech.start >= speech.duration;
+    // At a deadline the expired line no longer counts as a remaining group.
+    // Evaluate catch-up before choosing the next individual line.
+    const remaining = [...(speech && !expired ? [speech] : []), ...this.speechQueue];
+    const groups = new Set(remaining.map(item => JSON.stringify([item.sourceId ?? '', item.groupKey ?? item.title])));
+    const overdue = this.speechQueue.length && now - this.speechQueue[0].queuedAt >= CATCH_UP_WAIT;
+    const eligible = groups.size > 1 && (this.speechQueue.length > 3 || overdue);
+    const longLine = speech && speech.duration > 2500;
+    if (eligible && (!speech || expired || longLine)) {
+      this.speechCatchUpEntries = [...(speech ? [speech] : []), ...this.speechQueue.splice(0)];
+      this.speechCatchUpLastArrival = now;
+      const last = this.speechCatchUpEntries.length - 1;
+      const next = this.makeActiveSpeech(this.speechCatchUpEntries[last], now, true);
+      this.speechCatchUpEntries[last] = next;
+      this.setActiveSpeech(next);
+      this.paint(true);
+    } else if (!speech || expired) {
       const next = this.speechQueue.shift();
       if (speech || next) {
-        this.setActiveSpeech(next ? {...next, start: now, duration: readingDuration(next.text)} : null);
+        this.setActiveSpeech(next ? this.makeActiveSpeech(next, now) : null);
         this.paint(true);
       }
     }
     this.paintSpeechScroll();
+    this.scheduleSpeech();
+  }
+
+  scheduleSpeech() {
     if (this.activeSpeech && this.speechPausedAt === null) {
-      this.speechTimer = setTimeout(() => this.updateSpeechScroll(), 100);
+      const now = this.speechTime();
+      let deadline = this.activeSpeech.start + this.activeSpeech.duration;
+      if (this.speechCatchUpEntries) {
+        if (!this.speechCatchUpClosing && !(this.speechCatchUpResumeHold && this.speechQueue.length)) {
+          deadline = this.speechCatchUpLastArrival + CATCH_UP_QUIET;
+        }
+      } else if (this.speechQueue.length) {
+        const groups = new Set([this.activeSpeech, ...this.speechQueue].map(item =>
+          JSON.stringify([item.sourceId ?? '', item.groupKey ?? item.title])));
+        const waitingDeadline = this.speechQueue[0].queuedAt + CATCH_UP_WAIT;
+        if (groups.size > 1 && waitingDeadline > now) deadline = Math.min(deadline, waitingDeadline);
+      }
+      // Fade within the current turn. A cloned bubble left on stage after
+      // handoff can cover the next caption or a newly placed listener label.
+      const untilFade = this.activeSpeech.start + this.activeSpeech.duration - now - 120;
+      const bubble = this.actors[this.activeSpeech.role].bubble;
+      if (untilFade <= 0 && !this.reduced.matches) bubble.dataset.dismissing = 'true';
+      const delay = Math.max(0, Math.ceil(Math.min(100, deadline - now, untilFade > 0 ? untilFade : Infinity)));
+      // A same-instant release wins a tie even if this timer runs first. Keep
+      // the timer path active in hidden tabs and do not delay ordinary scroll
+      // ticks that precede the next actual deadline.
+      const nearDeadline = deadline - now <= 100;
+      const tick = () => {
+        const current = this.speechTime();
+        if (current === deadline || (nearDeadline && current < deadline)) {
+          this.speechTimer = setTimeout(tick, Math.max(1, Math.ceil(deadline - current) + 1));
+        } else this.updateSpeechScroll();
+      };
+      this.speechTimer = setTimeout(tick, delay);
     }
   }
 
   paintSpeechScroll() {
     const speech = this.activeSpeech;
-    if (speech) advanceMessage(this.actors[speech.role].message, this.speechTime() - speech.start, speech.duration);
+    if (speech && this.speechPausedAt === null && !this.reduced.matches) {
+      advanceMessage(this.actors[speech.role].message, this.speechTime() - speech.start, speech.duration);
+    }
   }
 
   setConnected(value) {
@@ -447,20 +628,70 @@ export class Scene {
     return positions;
   }
 
+  // Attention never supersedes a movement, contact or machinery pose. In
+  // particular, a stationary BRAKE or REROUTE is not an idle listener.
+  attentionEligible(role, robot) {
+    if (!robot?.grounded || robot.pose !== 'idle' || (robot.vx || 0) || (robot.vy || 0) ||
+        (robot.motion && robot.motion !== 'WAIT')) return false;
+    if (this.motion.now() < (this.machineActions?.get(role) ?? -Infinity)) return false;
+    const cue = this.cues.get(role);
+    if (cue && !this.historical && this.clock.now() < cue.until && this.world.tick - cue.tick <= 8) return false;
+    if (this.momentum) {
+      const motionCue = this.motion.actors.get(role)?.cue;
+      if (motionCue && this.motion.now() - motionCue.start < motionCue.duration) return false;
+      if (this.motion.frame(role, this.reduced.matches)) return false;
+    }
+    return true;
+  }
+
+  // The scheduler invokes this only at a genuine speech handoff. A listener
+  // which was busy at that instant, or is interrupted, never performs a late
+  // acknowledgement on returning to idle.
+  updateSpeechAttention() {
+    const speech = this.activeSpeech;
+    const canReact = speech && !speech.catchUp && !this.historical && !this.reduced.matches && this.world;
+    this.acknowledging = {
+      start: this.speechTime(),
+      eligible: new Set(canReact ? ROLES.filter(role => role !== speech.role &&
+        this.attentionEligible(role, this.world.robots[role])) : []),
+    };
+    for (const role of ROLES) {
+      const actor = this.actors[role];
+      actor.lookDirection = null;
+      actor.bubble.classList.toggle('speaking', speech?.role === role);
+      delete actor.bubble.dataset.attention;
+      if (speech?.role === role) actor.mark.dataset.speaking = 'true';
+      else delete actor.mark.dataset.speaking;
+      delete actor.mark.dataset.acknowledging;
+    }
+  }
+
   attention(role, robot) {
+    const actor = this.actors[role];
+    const facing = robot.facing < 0 ? -1 : 1;
     const speaker = this.activeSpeech?.role;
     const teammate = speaker && speaker !== role ? this.world.robots[speaker] : null;
-    if (teammate && Math.abs(teammate.x - robot.x) >= 16) {
-      return {direction: Math.sign(teammate.x - robot.x), target: 'speaker'};
+    if (teammate) {
+      const dx = teammate.x - robot.x, dy = teammate.y - robot.y;
+      // Keep the last horizontal choice in the deadband; tiny position changes
+      // around a vertically aligned partner must not flip the sprite.
+      const horizontal = Math.abs(dx);
+      if (horizontal >= 96) actor.lookDirection = Math.sign(dx);
+      else if (horizontal < 64 || (actor.lookDirection && Math.sign(dx) !== actor.lookDirection)) actor.lookDirection = null;
+      const gaze = actor.lookDirection ? (actor.lookDirection < 0 ? 'left' : 'right') :
+        Math.abs(dy) >= 64 ? (dy > 0 ? 'up' : 'down') : 'neutral';
+      return {direction: actor.lookDirection ?? facing, gaze, target: 'speaker'};
     }
+    actor.lookDirection = null;
     if (this.thinking.has(role)) {
       const nearby = this.machinery().filter(item => Math.abs(item.x - robot.x) <= 4 * 256 &&
         Math.abs(item.y - robot.y) <= 2 * 256).sort((a, b) => Math.abs(a.x - robot.x) - Math.abs(b.x - robot.x));
       if (nearby.length && Math.abs(nearby[0].x - robot.x) >= 16) {
-        return {direction: Math.sign(nearby[0].x - robot.x), target: 'machinery'};
+        const direction = Math.sign(nearby[0].x - robot.x);
+        return {direction, gaze: direction < 0 ? 'left' : 'right', target: 'machinery'};
       }
     }
-    return {direction: robot.facing < 0 ? -1 : 1, target: 'forward'};
+    return {direction: facing, gaze: facing < 0 ? 'left' : 'right', target: 'forward'};
   }
 
   paintAmbient(view, now) {
@@ -671,36 +902,61 @@ export class Scene {
     Object.assign(actor.mark.dataset, {x: robot.x, y: robot.y, pose, authoritativePose: robot.pose, facing: robot.facing});
     const clip = this.momentum && this.assets.has(slug + '-motion') && this.motion.frame(role, this.reduced.matches);
     actor.mark.dataset.motion = clip?.pose || pose;
-    const attention = !clip && action === 'idle' ? this.attention(role, robot) :
-      {direction: robot.facing < 0 ? -1 : 1, target: 'forward'};
-    Object.assign(actor.mark.dataset, {attention: attention.target, gaze: attention.direction < 0 ? 'left' : 'right'});
-    const motion = !clip && !this.speechReplayPaused && !this.reduced.matches && action === 'idle';
+    const eligible = this.attentionEligible(role, robot);
+    const facing = robot.facing < 0 ? -1 : 1;
+    const attention = eligible ? this.attention(role, robot) :
+      {direction: facing, gaze: facing < 0 ? 'left' : 'right', target: 'forward'};
+    const direction = this.reduced.matches ? facing : attention.direction;
+    Object.assign(actor.mark.dataset, {attention: attention.target, gaze: attention.gaze});
+    if (attention.target === 'speaker') {
+      actor.bubble.dataset.attention = 'speaker';
+      actor.bubble.dataset.gaze = attention.gaze;
+    } else {
+      delete actor.bubble.dataset.attention;
+      delete actor.bubble.dataset.gaze;
+    }
+    const speaking = role === this.activeSpeech?.role;
+    actor.attentionMark.hidden = !speaking && attention.target !== 'speaker';
+    const symbol = speaking ? '▶' :
+      ({left: '←', right: '→', up: '↑', down: '↓', neutral: '◉'}[attention.gaze] || '◉');
+    actor.attentionMark.textContent = this.stageViewport.hasAttribute('data-speech-docked') ? symbol + ' ' + role : symbol;
+    const badgeLeft = footX + size / 2 + 18 <= view.width ? size / 2 + 2 : -size / 2 - 18;
+    actor.attentionMark.style.left = badgeLeft + 'px';
+    actor.attentionMark.style.top = Math.max(-footY + 2, -size * .94 + size * .12) + 'px';
+    const machineryBusy = this.motion.now() < (this.machineActions?.get(role) ?? -Infinity);
+    const motion = !clip && !this.speechReplayPaused && !this.reduced.matches && action === 'idle' && !machineryBusy;
     const offset = {SPECTRA: 0, PYRA: 1.8, FLUX: 3.6}[role];
     const wave = Math.sin(now / 760 + offset);
-    const reactionElapsed = this.speechTime() - this.reactionStarted;
-    const reacting = motion && this.reactionStarted !== null && role !== this.activeSpeech?.role &&
-      reactionElapsed < 1200;
-    const reaction = reacting ? Math.sin(reactionElapsed / 150) * .7 : 0;
+    if (!eligible || this.reduced.matches) this.acknowledging?.eligible.delete(role);
+    const reactionElapsed = this.speechTime() - (this.acknowledging?.start ?? this.speechTime());
+    const reacting = motion && attention.target === 'speaker' && this.acknowledging?.eligible.has(role) &&
+      reactionElapsed >= 0 && reactionElapsed < 1000;
+    const reaction = reacting ? Math.sin(Math.PI * Math.min(1, reactionElapsed / 850)) : 0;
+    if (reacting) actor.mark.dataset.acknowledging = {SPECTRA: 'optical', PYRA: 'posture', FLUX: 'antenna'}[role];
+    else delete actor.mark.dataset.acknowledging;
     const art = actor.art.style;
     art.width = size + 'px'; art.height = size + 'px';
     const frameTop = -size * 239 / 256;
     art.left = -size / 2 + 'px'; art.top = frameTop + 'px';
     actor.thought.style.left = size * .2 + 'px';
     actor.thought.style.top = (frameTop - 9) + 'px';
-    if (!clip) art.transform = 'scaleX(' + attention.direction + ') translateY(' +
+    if (!clip) art.transform = 'scaleX(' + direction + ') translateY(' +
       (motion ? (-size * .012 * (1 + wave)) : 0) + 'px) rotate(' +
-      (motion ? (wave * (role === 'PYRA' ? 1.5 : .8) + reaction) : 0) + 'deg)';
+      (motion ? (wave * (role === 'PYRA' ? 1.5 : .8) + (role === 'PYRA' ? reaction * 3 : 0)) : 0) + 'deg)';
     const effect = actor.effect.style;
     actor.effect.hidden = !motion;
     if (motion) Object.assign(effect, {width: Math.max(3, size * .1) + 'px', height: Math.max(2, size * .045) + 'px',
-      left: (attention.direction * size * (.13 + .025 * wave) - size * .05) + 'px', top: (frameTop + size * .32) + 'px',
+      left: (direction * size * (.13 + .025 * wave) - size * .05) + 'px',
+      top: (frameTop + size * (.32 + (attention.target === 'speaker' && attention.gaze === 'up' ? -.08 :
+        attention.target === 'speaker' && attention.gaze === 'down' ? .08 : 0))) + 'px',
+      transform: 'rotate(' + (role === 'SPECTRA' ? reaction * 20 : 0) + 'deg)',
       opacity: String(.35 + .25 * (1 + Math.sin(now / (role === 'PYRA' ? 500 : 780) + offset)))});
     const blinking = motion && (now + offset * 1000) % 6100 < 280;
     actor.blink.hidden = !blinking;
     if (blinking) {
       const eye = {SPECTRA: [.52, .37, .23], PYRA: [.51, .35, .28], FLUX: [.49, .42, .25]}[role];
       const eyeWidth = size * eye[2];
-      const eyeCenter = (-size / 2 + size * (eye[0] + eye[2] / 2)) * attention.direction;
+      const eyeCenter = (-size / 2 + size * (eye[0] + eye[2] / 2)) * direction;
       Object.assign(actor.blink.style, {left: (eyeCenter - eyeWidth / 2) + 'px',
         top: (frameTop + size * eye[1]) + 'px', width: eyeWidth + 'px', height: Math.max(2, size * .065) + 'px'});
     }
@@ -711,10 +967,11 @@ export class Scene {
         top: (frameTop + size * (role === 'PYRA' ? .48 : .03)) + 'px',
         width: Math.max(4, size * .12) + 'px', height: Math.max(3, size * .08) + 'px',
         opacity: String(.3 + .3 * (1 + cycle)),
-        transform: 'rotate(' + (cycle * (role === 'PYRA' ? 8 : 18)) + 'deg) scale(' + (1 + .15 * cycle) + ')'});
+        transform: 'rotate(' + (cycle * (role === 'PYRA' ? 8 : 18) + (role === 'FLUX' ? reaction * 24 : 0)) +
+          'deg) scale(' + (1 + .15 * cycle) + ')'});
     }
     if (clip) {
-      art.transform = 'scale(' + attention.direction + ',' + clip.scale + ')';
+      art.transform = 'scale(' + facing + ',' + clip.scale + ')';
       art.backgroundImage = 'url("' + this.assets.get(slug + '-motion').src + '")';
       art.backgroundSize = size * 30 + 'px ' + size + 'px';
       art.backgroundPosition = -clip.frame * size + 'px 0';
@@ -740,9 +997,25 @@ export class Scene {
   }
 
   syncSpeechDock() {
-    // A separate reading area keeps speech outside the camera crop.
-    const docked = Boolean(this.world && !this.usesManualPan() && this.activeSpeech);
+    // Small views and follow cameras keep text out of the action entirely.
+    // If no collision-free overlay was found, retain the separate area until
+    // this caption ends rather than covering a robot, landing or machinery.
+    if (!this.activeSpeech) this.forceSpeechDock = false;
+    if (this.world && this.activeSpeech && ROLES.some(role => {
+      const robot = this.world.robots[role];
+      const landing = this.cues.get(role);
+      const motion = this.motion.actors.get(role)?.cue;
+      return !robot.grounded || robot.pose === 'landing' ||
+        (landing?.pose === 'landing' && this.clock.now() < landing.until) ||
+        (motion?.name === 'land' && this.motion.now() - motion.start < motion.duration);
+    })) this.forceSpeechDock = true;
+    const docked = Boolean(this.world && this.activeSpeech &&
+      (this.activeSpeech.catchUp || !this.usesManualPan() || this.scroll.clientWidth < 480 || this.forceSpeechDock));
     if (docked === this.stageViewport.hasAttribute('data-speech-docked')) return;
+    // When the stage starts at the top of the page, browser scroll anchoring
+    // can push a new dock entirely above the viewport. Only compensate for
+    // that layout shift if the viewer was already looking at the stage.
+    this.pendingDockTop = docked && !this.presentation ? this.stageViewport.getBoundingClientRect().top : null;
     this.stageViewport.toggleAttribute('data-speech-docked', docked);
     if (docked) {
       this.bubbleLayer.removeAttribute('aria-hidden');
@@ -756,14 +1029,14 @@ export class Scene {
     }
   }
 
-  placeBubbles(worldHeads, height) {
-    const view = {width: this.scroll.clientWidth, height};
+  placeBubbles(worldHeads, projection) {
+    const view = {width: this.scroll.clientWidth, height: projection.height};
     const pan = this.scroll.scrollLeft;
     const docked = this.stageViewport.hasAttribute('data-speech-docked');
     const heads = worldHeads.map(head => {
       const x = head.x - pan;
       const side = x < 0 ? 'left' : x > view.width ? 'right' :
-        head.y < 0 ? 'above' : head.y > height ? 'below' : '';
+        head.y < 0 ? 'above' : head.y > view.height ? 'below' : '';
       const actor = this.actors[head.role];
       actor.bubble.hidden = head.role !== this.activeSpeech?.role && Boolean(docked || side);
       actor.leader.hidden = true;
@@ -772,11 +1045,20 @@ export class Scene {
       return {...head, x, side, actor};
     });
 
-    if (!docked) this.placeOverlayBubbles(heads, view);
+    const machines = this.machinery().map(item => {
+      const x = projection.x(item.x) - pan, y = projection.y(item.y);
+      return {left: x - projection.tile * .42, right: x + projection.tile * .42,
+        top: y - projection.tile * 1.05, bottom: y + projection.tile * .2};
+    });
+    const landings = heads.filter(head => !this.world.robots[head.role].grounded).map(head => ({
+      left: head.x - projection.tile * .48, right: head.x + projection.tile * .48,
+      top: projection.y(0) - projection.tile * .3, bottom: projection.y(0) + projection.tile * .3,
+    }));
+    if (!docked) this.placeOverlayBubbles(heads, view, [...machines, ...landings]);
     this.paintSpeechScroll();
   }
 
-  placeOverlayBubbles(heads, view) {
+  placeOverlayBubbles(heads, view, hazards) {
     // Reserve the sprite frames even when all three robots share a landing spot.
     const frames = heads.filter(h => !h.side).map(({x, frameTop, size}) => ({
       left: x - size / 2, right: x + size / 2,
@@ -788,10 +1070,18 @@ export class Scene {
     for (const head of speaker ? [speaker, ...labels] : labels) {
       const {bubble} = head.actor;
       const width = bubble.offsetWidth, height = bubble.offsetHeight;
-      const box = bubbleBox(head, width, height, view, [...frames, ...boxes])
-        ?? bubbleBox(head, width, height, view, boxes);
+      const box = width <= view.width - 2 * BUBBLE_INSET && height <= view.height - 2 * BUBBLE_INSET &&
+        bubbleBox(head, width, height, view, [...frames, ...hazards, ...boxes]);
       if (box) { boxes.push(box); this.drawBubble(head, box); }
-      else head.actor.bubble.hidden = true;
+      else if (head === speaker) {
+        this.forceSpeechDock = true;
+        this.paint(true);
+        return;
+      } else if (this.activeSpeech) {
+        this.forceSpeechDock = true;
+        this.paint(true);
+        return;
+      } else head.actor.bubble.hidden = true;
     }
   }
 
@@ -810,11 +1100,54 @@ export class Scene {
     leader.style.transform = 'rotate(' + Math.atan2(dy, dx) + 'rad)';
   }
 
+  placeAttentionBadges() {
+    const stage = this.stage.getBoundingClientRect(), viewport = this.scroll.getBoundingClientRect();
+    const bounds = {left: Math.max(stage.left, viewport.left), right: Math.min(stage.right, viewport.right),
+      top: Math.max(stage.top, viewport.top), bottom: Math.min(stage.bottom, viewport.bottom)};
+    const visible = node => !node.hidden && node.getClientRects().length;
+    const occupied = [...Object.values(this.actors).map(actor => actor.art),
+      ...Object.values(this.actors).map(actor => actor.bubble)].filter(visible).map(node => node.getBoundingClientRect());
+    const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    const roles = [...ROLES].sort((a, b) => Number(b === this.activeSpeech?.role) - Number(a === this.activeSpeech?.role));
+    for (const role of roles) {
+      const actor = this.actors[role], badge = actor.attentionMark;
+      if (badge.hidden || actor.mark.hidden) continue;
+      // The existing named bubble already carries the arrow; an additional
+      // floating symbol could be mistaken for a separate actor or object.
+      if (!this.stageViewport.hasAttribute('data-speech-docked') && !actor.bubble.hidden) {
+        badge.hidden = true;
+        continue;
+      }
+      if (!badge.textContent.includes(role)) badge.textContent += ' ' + role;
+      const frame = actor.art.getBoundingClientRect(), origin = actor.mark.getBoundingClientRect();
+      const width = badge.offsetWidth, height = badge.offsetHeight, gap = 3;
+      const targetX = (frame.left + frame.right) / 2;
+      const xs = [frame.right + gap, frame.left - width - gap,
+        clamp(targetX - width / 2, bounds.left, bounds.right - width), bounds.left, bounds.right - width,
+        ...occupied.flatMap(box => [box.left - width - gap, box.right + gap])];
+      const ys = [frame.top, frame.top - height - gap, frame.bottom - height, bounds.top,
+        ...occupied.flatMap(box => [box.top - height - gap, box.bottom + gap])];
+      let point, bestCost = Infinity;
+      for (const left of xs) for (const top of ys) {
+        const box = {left, top, right: left + width, bottom: top + height};
+        if (box.left < bounds.left || box.right > bounds.right || box.top < bounds.top ||
+            box.bottom > Math.min(bounds.bottom, frame.bottom) || occupied.some(other => overlaps(box, other))) continue;
+        const cost = Math.abs(left + width / 2 - targetX) + Math.abs(top + height - frame.top);
+        if (cost < bestCost) { point = [left, top]; bestCost = cost; }
+      }
+      if (!point) { badge.hidden = true; continue; }
+      badge.style.left = (point[0] - origin.left) + 'px';
+      badge.style.top = (point[1] - origin.top) + 'px';
+      occupied.push({left: point[0], top: point[1], right: point[0] + width, bottom: point[1] + height});
+    }
+  }
+
   placeThoughtBadges() {
     const bounds = this.stageViewport.getBoundingClientRect();
     const visible = node => !node.hidden && node.getClientRects().length;
     const occupied = [...Object.values(this.actors).map(actor => actor.art),
-      ...Object.values(this.actors).map(actor => actor.bubble)].filter(visible).map(node => node.getBoundingClientRect());
+      ...Object.values(this.actors).map(actor => actor.bubble),
+      ...Object.values(this.actors).map(actor => actor.attentionMark)].filter(visible).map(node => node.getBoundingClientRect());
     const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
     for (const role of ROLES) {
       const actor = this.actors[role], badge = actor.thought;
@@ -853,9 +1186,18 @@ export class Scene {
     this.lastPaint = now;
     this.paintAmbient(view, now);
     const heads = ROLES.map(role => this.sprite(role, this.world.robots[role], view, now));
-    if (scenery) this.placeBubbles(heads, view.height);
+    if (scenery) this.placeBubbles(heads, view);
+    this.placeAttentionBadges();
     this.placeThoughtBadges();
-    if (!this.frame && !document.hidden && (!this.reduced.matches || this.cues.size)) {
+    if (this.pendingDockTop != null) {
+      const previous = this.pendingDockTop;
+      this.pendingDockTop = null;
+      const top = this.stageViewport.getBoundingClientRect().top;
+      if (previous >= -1 && previous < window.innerHeight && top < -1) window.scrollBy(0, top - previous);
+    }
+    const machineActive = !this.speechReplayPaused && [...(this.machineActions?.values() || [])]
+      .some(until => this.motion.now() < until);
+    if (!this.frame && !document.hidden && (!this.reduced.matches || this.cues.size || machineActive)) {
       // This clock also runs during a frozen phase, replay, and a reconnect.
       const next = Math.min(animating ? 28 : 100, ...[...this.cues.values()].map(cue => cue.until - now));
       this.frame = setTimeout(() => {

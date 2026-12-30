@@ -756,37 +756,69 @@ async function bubbleScroll(page) {
   })));
 }
 
-test('broadcasts appear one at a time in journal order across windows', {timeout:45000}, async t => {
+test('isolated broadcasts get complete individual turns in journal order', {timeout:45000}, async t => {
   const origin = await server(t, 'manual');
   const page = await pageFor(t, origin, {width: 320, height: 780});
-  const journal = await loadSpeechFixture(page, {speech: {...longSpeech, PYRA: 'Ready.'}});
+  const speech = {SPECTRA: 'The landing is clear.', PYRA: 'Ready.', FLUX: 'Power is on.'};
+  const journal = await loadSpeechFixture(page, {speech});
   const speakers = async () => (await bubbleScroll(page)).map(row => row.role);
+  assert.equal(await page.locator('#transcript article').count(), 3, 'All released lines are immediately available');
   assert.deepEqual(await speakers(), ['SPECTRA']);
-  await page.clock.runFor(6000);
-  const [spectra] = await bubbleScroll(page);
-  assert.ok(spectra.top > 0 && spectra.top < spectra.end);
-
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), speech.SPECTRA);
+  await page.clock.runFor(1500);
+  assert.deepEqual(await speakers(), ['SPECTRA']);
+  assert.equal(await page.locator('#caption-history').isVisible(), false, 'An isolated group does not catch up');
+  await page.clock.runFor(600);
+  assert.deepEqual(await speakers(), ['PYRA']);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), speech.PYRA);
+  await page.clock.runFor(1500);
+  assert.deepEqual(await speakers(), ['PYRA'], 'Each short message gets its own hold');
+  await page.clock.runFor(600);
+  assert.deepEqual(await speakers(), ['FLUX']);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), speech.FLUX);
+  await page.clock.runFor(2100);
+  assert.deepEqual(await speakers(), []);
   journal.push({kind: 'phase_open', window: 2, phase: 'broadcast'},
     {kind: 'dialogue', role: 'SPECTRA', text: 'Window two.', window: 2, phase: 'broadcast'});
-  await page.waitForFunction(() => document.querySelectorAll('#transcript article').length === 4);
-  assert.deepEqual(await speakers(), ['SPECTRA']);
-  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), longSpeech.SPECTRA);
-
-  await page.clock.fastForward(30_000);
-  assert.deepEqual(await speakers(), ['PYRA']);
-  assert.equal((await bubbleScroll(page))[0].end, 0);
-  await page.clock.runFor(1000);
-  assert.deepEqual(await speakers(), ['PYRA'], 'A short message gets time to read');
-  await page.clock.runFor(1200);
-  assert.deepEqual(await speakers(), ['FLUX']);
-  await page.clock.runFor(6000);
-  const [flux] = await bubbleScroll(page);
-  assert.ok(flux.top > 0 && flux.top < flux.end);
-  await page.clock.fastForward(30_000);
+  await page.clock.runFor(500);
+  assert.equal(await page.locator('#transcript article').count(), 4);
   assert.deepEqual(await speakers(), ['SPECTRA']);
   assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), 'Window two.');
-  await page.clock.runFor(2200);
+  await page.clock.runFor(2100);
   assert.deepEqual(await speakers(), []);
+});
+
+test('an isolated long opener is complete in the reader and advances by the six-second cap', {timeout:45000}, async t => {
+  const origin = await server(t, 'manual');
+  const page = await pageFor(t, origin, {width: 390, height: 844});
+  const speech = {SPECTRA: 'Long opening. ' + 'X'.repeat(400), PYRA: 'Second.', FLUX: 'Third.'};
+  await loadSpeechFixture(page, {speech});
+  assert.equal(await page.locator('#transcript article').count(), 3);
+  await page.getByRole('button', {name: 'Pause captions'}).click();
+  await page.getByRole('button', {name: 'Read current speech'}).click();
+  const dialog = page.getByRole('dialog', {name: 'Public speech'});
+  assert.equal(await dialog.getByRole('region', {name: 'Complete message'}).textContent(), speech.SPECTRA);
+  await dialog.getByRole('button', {name: 'Return to conversation'}).click();
+  await page.getByRole('button', {name: 'Resume captions'}).click();
+  await page.clock.runFor(5000);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), speech.SPECTRA);
+  await page.clock.runFor(1500);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), speech.PYRA);
+  assert.equal(await page.locator('#caption-history').isVisible(), false);
+});
+
+test('an unheld long caption scrolls during its automatic turn', {timeout:45000}, async t => {
+  const origin = await server(t, 'manual');
+  const page = await pageFor(t, origin, {width: 390, height: 844});
+  await loadSpeechFixture(page);
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 100));
+  const [initial] = await bubbleScroll(page);
+  assert.equal(initial.role, 'SPECTRA');
+  assert.ok(initial.end > 0);
+  await page.clock.runFor(3000);
+  const [scrolled] = await bubbleScroll(page);
+  assert.equal(scrolled.role, 'SPECTRA');
+  assert.ok(scrolled.top > 0 && scrolled.top < scrolled.end, 'The unheld caption visibly scrolls before its cap');
 });
 
 async function assertBubblesFit(page) {
@@ -846,6 +878,7 @@ for (const scenario of ['robot', 'short', 'movement']) {
     const page = await pageFor(t, origin, {width, height}, 'reduce');
     const world = {...speechWorld([x, 768, 1024]), bridge_powered: true};
     const journal = await loadSpeechFixture(page, {world});
+    await page.getByRole('button', {name: 'Pause captions'}).click();
     await page.locator('#stage-shell').evaluate(el => {el.requestFullscreen = undefined;});
     await page.locator('#stage-fullscreen').click();
     await page.getByLabel('Camera', {exact: true}).selectOption('SPECTRA');
@@ -867,8 +900,8 @@ for (const scenario of ['robot', 'short', 'movement']) {
           bubble.bottom <= robot.top || bubble.top >= robot.bottom;
       });
     }), 'All speech stays clear of the followed robot');
-    await page.getByRole('button', {name: 'Read speech'}).click();
-    assert.equal(await page.getByRole('region', {name: 'Complete message'}).textContent(), longSpeech.FLUX);
+    await page.getByRole('button', {name: 'Read current speech'}).click();
+    assert.equal(await page.getByRole('region', {name: 'Complete message'}).textContent(), longSpeech.SPECTRA);
   });
 }
 
@@ -887,22 +920,22 @@ test('long released speech is visible and intact on a narrow stage', {timeout:45
   await page.screenshot({path: join(output, 'speech-320.png')});
   const initial = await bubbleScroll(page);
   assert.ok(initial.every(row => row.top === 0 && row.end > 0 && row.font >= 16));
-  await page.clock.fastForward(6000);
+  await page.getByRole('button', {name: 'Pause captions'}).click();
+  await text.evaluate(node => { node.scrollTop = Math.min(40, node.scrollHeight - node.clientHeight); });
   const scrolled = await bubbleScroll(page);
-  assert.ok(scrolled[0].top > 0 && scrolled[0].top < scrolled[0].end, 'The active bubble scrolls');
+  assert.ok(scrolled[0].top > 0, 'The viewer can scroll a long held caption');
 
   const feed = page.getByLabel('Choose view');
   await feed.selectOption('PYRA');
   assert.equal(await page.locator('#stage').isVisible(), false);
-  await page.clock.fastForward(3000);
+  await page.clock.runFor(3000);
   await feed.selectOption('SPECTATOR');
   const returned = await bubbleScroll(page);
-  assert.ok(returned.every((row, i) => row.top > scrolled[i].top), 'Returning to the stage restores current reading progress');
+  assert.deepEqual(returned, scrolled, 'Returning to the stage preserves manual reading progress');
 
-  await page.getByRole('button', {name: 'Pause scrolling'}).click();
   const paused = await bubbleScroll(page);
   journal.push({kind: 'state', world: speechWorld([0, 1536, 3072])});
-  await page.clock.fastForward(10_000);
+  await page.clock.runFor(10_000);
   await page.waitForFunction(() => document.querySelector('[data-robot="FLUX"]').dataset.x === '3072');
   assert.deepEqual(await bubbleScroll(page), paused, 'Pose and journal updates do not reset speech or advance paused text');
 
@@ -915,22 +948,19 @@ test('long released speech is visible and intact on a narrow stage', {timeout:45
   await assertBubblesFit(page);
   await page.getByRole('button', {name: 'Enlarge room'}).click();
   await page.locator('#stage-scroll').evaluate(el => { el.scrollLeft = 400; });
-  await page.waitForFunction(() => document.querySelector('[data-bubble="SPECTRA"]').dataset.offscreen === 'left');
-  assert.equal(await page.locator('[data-bubble="FLUX"]').getAttribute('data-offscreen'), 'right');
+  assert.equal(await page.locator('#stage-viewport').getAttribute('data-speech-docked'), '');
+  assert.equal(await page.locator('.bubble.speaking').getAttribute('data-bubble'), 'SPECTRA');
+  assert.ok(await text.isVisible(), 'Docking keeps the offscreen speaker identifiable at narrow width');
   await assertBubblesFit(page);
 
-  await page.getByRole('button', {name: 'Resume scrolling'}).click();
-  for (const role of ['PYRA', 'FLUX']) {
-    await page.clock.fastForward(30_000);
-    assert.equal(await text.textContent(), longSpeech[role]);
-  }
-
-  const read = page.getByRole('button', {name: 'Read speech'});
+  const read = page.getByRole('button', {name: 'Read current speech'});
   await read.focus();
   await page.keyboard.press('Enter');
   const dialog = page.getByRole('dialog', {name: 'Public speech'});
   assert.ok(await dialog.isVisible());
   const complete = dialog.getByRole('region', {name: 'Complete message'});
+  assert.equal(await complete.textContent(), longSpeech.SPECTRA, 'Current opens the displayed line, not a later transcript row');
+  await dialog.getByRole('button', {name: 'Jump to latest'}).click();
   assert.equal(await complete.textContent(), longSpeech.FLUX);
   assert.equal(await complete.evaluate(el => getComputedStyle(el).fontSize), '20px');
   await page.screenshot({path: join(output, 'speech-reader-390.png')});
@@ -939,8 +969,9 @@ test('long released speech is visible and intact on a narrow stage', {timeout:45
   await page.clock.fastForward(400);
   await page.waitForFunction(() => document.querySelector('#window').textContent === '2');
   assert.equal(await complete.textContent(), longSpeech.FLUX, 'Opening a phase does not replace a message being read');
-  assert.equal(await page.locator('[data-bubble="FLUX"] .bubble-message').textContent(), longSpeech.FLUX);
+  assert.equal(await page.locator('[data-bubble="SPECTRA"] .bubble-message').textContent(), longSpeech.SPECTRA);
   journal.push({kind: 'dialogue', role: 'SPECTRA', text: nextText, window: 2, phase: 'broadcast'});
+  await page.clock.runFor(500);
   await page.waitForFunction(() => document.querySelectorAll('#transcript article').length === 4);
   assert.equal(await complete.textContent(), longSpeech.FLUX, 'New dialogue does not replace the open message');
   await dialog.getByRole('button', {name: 'Previous'}).click();
@@ -956,7 +987,8 @@ test('long released speech is visible and intact on a narrow stage', {timeout:45
   await page.setViewportSize({width: 1280, height: 800});
   await page.getByRole('button', {name: 'Room overview'}).click();
   await textSize.selectOption('normal');
-  await page.clock.fastForward(30_000);
+  await page.getByRole('button', {name: 'Resume captions'}).click();
+  await page.clock.runFor(3500);
   assert.equal(await page.locator('[data-bubble="SPECTRA"] .bubble-message').textContent(), nextText);
   assert.equal(await page.locator('#bubbles img').count(), 0);
   assert.equal(await page.evaluate(() => window.__speechExecuted), undefined);
@@ -964,29 +996,50 @@ test('long released speech is visible and intact on a narrow stage', {timeout:45
   await assertBubblesFit(page);
 });
 
-test('reduced motion stops automatic bubble scrolling until the viewer resumes', {timeout:45000}, async t => {
+test('a panned wide overlay marks offscreen speakers by direction', {timeout:45000}, async t => {
+  const origin = await server(t, 'manual');
+  const page = await pageFor(t, origin, {width: 610, height: 844});
+  await loadSpeechFixture(page, {world: speechWorld([0, 1536, 3072])});
+  await page.getByRole('button', {name: 'Pause captions'}).click();
+  await page.getByRole('button', {name: 'Enlarge room'}).click();
+  await page.locator('#stage-scroll').evaluate(el => { el.scrollLeft = el.scrollWidth; });
+  await page.waitForFunction(() => document.querySelector('[data-bubble="SPECTRA"]').dataset.offscreen === 'left');
+  await page.locator('#stage-scroll').evaluate(el => { el.scrollLeft = 0; });
+  await page.waitForFunction(() => document.querySelector('[data-bubble="FLUX"]').dataset.offscreen === 'right');
+  assert.equal(await page.locator('.bubble.speaking').getAttribute('data-bubble'), 'SPECTRA');
+  await assertBubblesFit(page);
+});
+
+test('reduced motion advances static captions and preserves an explicit hold', {timeout:45000}, async t => {
   const origin = await server(t, 'manual');
   const page = await pageFor(t, origin, {width: 390, height: 844}, 'reduce');
-  await loadSpeechFixture(page);
-  assert.ok(await page.getByRole('button', {name: 'Resume scrolling'}).isVisible());
-  await page.clock.fastForward(6000);
-  const [paused] = await bubbleScroll(page);
-  assert.ok(paused.role === 'SPECTRA' && paused.top === 0 && paused.end > 0);
-  await page.clock.fastForward(60_000);
-  assert.deepEqual(await bubbleScroll(page), [paused], 'The queue stays paused after the reading time elapses');
-  await page.getByRole('button', {name: 'Resume scrolling'}).click();
-  await page.clock.fastForward(6000);
-  assert.ok((await bubbleScroll(page))[0].top > 0);
+  const speech = {SPECTRA: 'First.', PYRA: 'Second.', FLUX: 'Third.'};
+  await loadSpeechFixture(page, {speech});
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), speech.SPECTRA);
+  assert.ok(await page.getByRole('button', {name: 'Pause captions'}).isVisible());
+  await page.clock.runFor(2100);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), speech.PYRA);
+  await page.getByRole('button', {name: 'Pause captions'}).click();
+  await page.emulateMedia({reducedMotion: 'no-preference'});
+  await page.clock.runFor(6000);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), speech.PYRA);
+  assert.equal(await page.getByRole('button', {name: 'Resume captions'}).getAttribute('aria-pressed'), 'true');
+  await page.getByRole('button', {name: 'Next caption'}).click();
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), speech.FLUX);
+  await page.clock.runFor(3000);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), speech.FLUX);
 });
 
 test('the active bubble keeps reading progress when robots cross', {timeout:45000}, async t => {
   const origin = await server(t, 'manual');
   const page = await pageFor(t, origin, {width: 320, height: 780});
   const journal = await loadSpeechFixture(page, {world: speechWorld([756, 768, 780], 1280)});
-  await page.clock.fastForward(6000);
+  await page.getByRole('button', {name: 'Pause captions'}).click();
+  await page.locator('.bubble.speaking .bubble-message').evaluate(node => { node.scrollTop = 40; });
   const [before] = await bubbleScroll(page);
-  assert.ok(before.top > 0 && before.top < before.end);
+  assert.ok(before.top > 0);
   journal.push({kind: 'state', world: speechWorld([780, 768, 756], 1280)});
+  await page.clock.runFor(500);
   await page.waitForFunction(() => document.querySelector('[data-robot="SPECTRA"]').dataset.x === '780');
   const [after] = await bubbleScroll(page);
   assert.equal(after.role, before.role);
@@ -1023,7 +1076,15 @@ async function waitForFollowScale(page, role) {
     const expectedWidth = Math.min(width / tilesAcross, height / 3.5) * 8 / 9;
     const art = document.querySelector(`[data-robot="${role}"] .robot-art`);
     return Math.abs(art.getBoundingClientRect().width - expectedWidth) < 1;
-  }, role);
+  }, role).catch(async error => {
+    const geometry = await page.evaluate(role => {
+      const stage = document.querySelector('#stage');
+      const art = document.querySelector('[data-robot="' + role + '"] .robot-art');
+      return {width: stage.clientWidth, height: stage.clientHeight, art: art.getBoundingClientRect().width,
+        dock: document.querySelector('#bubbles').getBoundingClientRect().toJSON()};
+    }, role);
+    throw new Error('Follow projection did not settle: ' + JSON.stringify(geometry), {cause: error});
+  });
 }
 
 async function publishPose(page, journal, world, tick) {
@@ -1071,17 +1132,17 @@ test('native fullscreen shares camera and dialogue without resetting the match',
   await publishPose(page, journal, respawn, 3);
   assertInFrame(await framing(page, 'FLUX'));
 
-  const read = page.getByRole('button', {name: 'Read speech'});
+  const read = page.getByRole('button', {name: 'Read current speech'});
   await read.click();
   const dialog = page.getByRole('dialog', {name: 'Public speech'});
   assert.ok(await dialog.isVisible());
-  assert.equal(await dialog.getByRole('region', {name: 'Complete message'}).textContent(), longSpeech.FLUX);
+  assert.equal(await dialog.getByRole('region', {name: 'Complete message'}).textContent(), longSpeech.SPECTRA);
   journal.push({kind: 'dialogue', role: 'PYRA', text: 'Ready for the next jump.', window: 2, phase: 'broadcast'});
   await page.waitForFunction(() => document.querySelectorAll('#transcript article').length === 4);
-  assert.equal(await dialog.getByRole('region', {name: 'Complete message'}).textContent(), longSpeech.FLUX);
+  assert.equal(await dialog.getByRole('region', {name: 'Complete message'}).textContent(), longSpeech.SPECTRA);
   assert.ok(await dialog.evaluate(node => document.fullscreenElement?.contains(node)));
   assert.equal(await page.locator('#run-id').textContent(), runID);
-  await dialog.getByRole('button', {name: 'Close'}).click();
+  await dialog.getByRole('button', {name: 'Return to conversation'}).click();
   await camera.selectOption('room');
   await exit.click();
   await page.waitForFunction(() => !document.fullscreenElement && !document.querySelector('#stage-shell').dataset.presentation);
@@ -1106,6 +1167,7 @@ for (const unavailable of [true, false]) {
     const width = unavailable ? 320 : 390;
     const page = await pageFor(t, origin, {width, height: 780}, 'reduce', {hasTouch: true, isMobile: true});
     const journal = await loadSpeechFixture(page, {world: presentationFixture()});
+    await page.getByRole('button', {name: 'Pause captions'}).click();
     await page.evaluate(unavailable => {
       if (unavailable) document.querySelector('#stage-shell').requestFullscreen = undefined;
       else document.querySelector('#stage-shell').requestFullscreen = () => Promise.reject(new Error('Denied by test'));
@@ -1140,7 +1202,7 @@ for (const unavailable of [true, false]) {
     }), 'The followed robot stays visible below the bubbles');
     if (unavailable) await page.screenshot({path: join(output, 'game-only-320.png')});
 
-    await page.getByRole('button', {name: 'Read speech'}).tap();
+    await page.getByRole('button', {name: 'Read current speech'}).tap();
     const dialog = page.getByRole('dialog', {name: 'Public speech'});
     assert.ok(await dialog.isVisible());
     await page.keyboard.press('Escape');
@@ -1214,13 +1276,13 @@ test('catalog replay loads the exact player PNGs from offline provider requests'
   }
 });
 
-async function phaseFixture(page) {
+async function phaseFixture(page, initial = []) {
   const original = await events(page);
   const match = original.find(event => event.kind === 'match');
   assert.ok(match);
   const runId = match.run_id;
   const world = presentationFixture();
-  const journal = [{...match, world}];
+  const journal = [{...match, world}, ...initial];
   let unavailable = false, through = Infinity;
   await page.route('**/api/events?after=*', route => {
     if (unavailable) return route.fulfill({json: {}});
@@ -1242,6 +1304,375 @@ async function phaseFixture(page) {
   }
   return {world, journal, advance, disconnect(value) { unavailable = value; }, limit(value) { through = value; }};
 }
+
+function addSpeechGroup(journal, window, phase, lines) {
+  journal.push({kind: 'phase_open', window, phase},
+    ...speechRoles.map(role => ({kind: 'dialogue', window, phase, role, text: lines[role]})),
+    {kind: 'phase_closed', window, phase});
+}
+
+async function messageIdentity(locator) {
+  return locator.evaluate(node => Object.fromEntries(
+    ['viewerSession', 'sourceId', 'runId', 'seq', 'role', 'window', 'phase'].map(key => [key, node.dataset[key]])));
+}
+
+test('an overlapping later group cannot cut short the active short turn', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 390, height: 844});
+  const {journal, advance} = await phaseFixture(page);
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 100));
+  const first = Object.fromEntries(speechRoles.map(role => [role, 'First ' + role]));
+  const second = Object.fromEntries(speechRoles.map(role => [role, 'Second ' + role]));
+  addSpeechGroup(journal, 1, 'broadcast', first);
+  await advance();
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), first.SPECTRA);
+  addSpeechGroup(journal, 2, 'broadcast', second);
+  await advance();
+  assert.equal(await page.locator('#transcript article').count(), 6);
+  await page.clock.runFor(1000);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), first.SPECTRA,
+    'A later group does not interrupt the selected short hold');
+  await page.clock.runFor(700);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), second.FLUX);
+  assert.equal(await page.locator('#caption-history .caption-history-entry').count(), 5);
+});
+
+test('held reader keeps the actual current line while later public groups arrive', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 390, height: 844});
+  const {journal, advance} = await phaseFixture(page);
+  const first = {SPECTRA: 'First.', PYRA: 'Held line.\n\n' + 'Long paragraph. '.repeat(80), FLUX: 'Third.'};
+  const second = Object.fromEntries(speechRoles.map(role => [role, 'Window two ' + role]));
+  const third = Object.fromEntries(speechRoles.map(role => [role, 'Window three ' + role]));
+  addSpeechGroup(journal, 1, 'broadcast', first);
+  await advance();
+  await page.clock.runFor(2100);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), first.PYRA);
+  await page.getByRole('button', {name: 'Pause captions'}).click();
+  const opener = page.getByRole('button', {name: 'Read current speech'});
+  await opener.click();
+  const dialog = page.getByRole('dialog', {name: 'Public speech'});
+  const complete = dialog.getByRole('region', {name: 'Complete message'});
+  assert.equal(await complete.textContent(), first.PYRA);
+  const held = await messageIdentity(complete);
+  assert.deepEqual({...held, viewerSession: Boolean(held.viewerSession), sourceId: Boolean(held.sourceId), runId: Boolean(held.runId)},
+    {viewerSession: true, sourceId: true, runId: true, seq: '4', role: 'PYRA', window: '1', phase: 'broadcast'});
+  await complete.evaluate(node => { node.scrollTop = 60; });
+  const scroll = await complete.evaluate(node => node.scrollTop);
+  assert.ok(scroll > 0);
+  addSpeechGroup(journal, 2, 'broadcast', second);
+  await advance();
+  addSpeechGroup(journal, 3, 'broadcast', third);
+  await advance();
+  assert.equal(await page.locator('#transcript article').count(), 9, 'A caption hold does not block public events');
+  assert.equal(await complete.textContent(), first.PYRA);
+  assert.deepEqual(await messageIdentity(complete), held);
+  assert.equal(await complete.evaluate(node => node.scrollTop), scroll, 'New arrivals do not move the selected reader');
+  await dialog.getByRole('button', {name: 'Jump to latest'}).click();
+  assert.equal(await complete.textContent(), third.FLUX);
+  const latest = await messageIdentity(complete);
+  assert.deepEqual({...latest, viewerSession: Boolean(latest.viewerSession), sourceId: Boolean(latest.sourceId), runId: Boolean(latest.runId)},
+    {viewerSession: true, sourceId: true, runId: true, seq: '15', role: 'FLUX', window: '3', phase: 'broadcast'});
+  assert.equal(latest.sourceId, held.sourceId);
+  await dialog.getByRole('button', {name: 'Return to conversation'}).click();
+  assert.ok(await opener.evaluate(node => node === document.activeElement));
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), first.PYRA);
+  await page.getByRole('button', {name: 'Resume captions'}).click();
+  await page.clock.runFor(1000);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), third.FLUX);
+});
+
+test('three-window catch-up preserves ordered selectable history and the active identity', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 390, height: 844});
+  const {journal, advance} = await phaseFixture(page);
+  await page.locator('#speech-size').selectOption('largest');
+  const groups = [1, 2, 3].map(window => Object.fromEntries(speechRoles.map(role =>
+    [role, 'Window ' + window + ' ' + role + ' ' + (window === 1 && role === 'SPECTRA' ? 'X'.repeat(400) : 'details '.repeat(18))])));
+  addSpeechGroup(journal, 1, 'broadcast', groups[0]);
+  await advance();
+  await page.clock.runFor(500);
+  addSpeechGroup(journal, 2, 'broadcast', groups[1]);
+  await advance();
+  const history = page.locator('#caption-history .caption-history-list');
+  await history.waitFor({state: 'visible'});
+  const firstButton = history.locator('.caption-history-entry').first();
+  await firstButton.focus();
+  await history.evaluate(node => { node.scrollTop = 40; });
+  const beforeScroll = await history.evaluate(node => node.scrollTop);
+  assert.ok(beforeScroll > 0, 'Exercise a scrolled catch-up history');
+  await page.clock.runFor(500);
+  addSpeechGroup(journal, 3, 'broadcast', groups[2]);
+  await advance();
+  await page.clock.runFor(500);
+  assert.equal(await history.evaluate(node => node.scrollTop), beforeScroll, 'New groups preserve history scroll');
+  assert.ok(await firstButton.evaluate(node => node === document.activeElement), 'New groups preserve history focus');
+  const rows = page.locator('#transcript article');
+  assert.equal(await rows.count(), 9);
+  const identities = await rows.evaluateAll(nodes => nodes.map(node => ({
+    seq: node.dataset.seq, role: node.dataset.role, window: node.dataset.window,
+    phase: node.dataset.phase, sourceId: node.dataset.sourceId, text: node.querySelector('p').textContent,
+  })));
+  const entries = history.locator('.caption-history-entry');
+  assert.equal(await entries.count(), 8);
+  const entryLayout = await entries.evaluateAll(nodes => nodes.map(node => {
+    const text = node.querySelector('span');
+    const style = getComputedStyle(node);
+    return {seq: node.dataset.seq, visible: style.display !== 'none' && style.visibility !== 'hidden' &&
+      node.getClientRects().length > 0 && text.getClientRects().length > 0,
+    clipped: text.scrollWidth > text.clientWidth + 1};
+  }));
+  assert.deepEqual(entryLayout.map(row => row.seq), identities.slice(0, -1).map(row => row.seq));
+  assert.equal(new Set(entryLayout.map(row => row.seq)).size, 8, 'History contains each earlier line once');
+  assert.ok(entryLayout.every(row => row.visible && !row.clipped), 'Every history entry has rendered, uncut text');
+  const active = page.locator('.bubble.speaking .bubble-message');
+  assert.ok(await active.isVisible());
+  assert.equal(await active.textContent(), groups[2].FLUX);
+  assert.equal(await active.getAttribute('data-seq'), identities.at(-1).seq);
+  assert.equal(await page.locator('#transcript article[data-speaking="true"]').getAttribute('data-seq'), identities.at(-1).seq);
+  assert.equal(await page.locator('.role-card[data-speaking="true"] .role-name').textContent(), 'FLUX');
+  for (let i = 0; i < identities.length - 1; i++) {
+    await entries.nth(i).click();
+    const dialog = page.getByRole('dialog', {name: 'Public speech'});
+    const complete = dialog.getByRole('region', {name: 'Complete message'});
+    assert.equal(await complete.textContent(), identities[i].text);
+    const selected = await messageIdentity(complete);
+    for (const key of ['seq', 'role', 'window', 'phase', 'sourceId']) assert.equal(selected[key], identities[i][key]);
+    await dialog.getByRole('button', {name: 'Return to conversation'}).click();
+  }
+  await page.getByRole('button', {name: 'Read current speech'}).click();
+  const complete = page.getByRole('region', {name: 'Complete message'});
+  assert.equal(await complete.textContent(), groups[2].FLUX);
+  assert.equal((await messageIdentity(complete)).seq, identities.at(-1).seq);
+});
+
+test('reconnect retains held source identity and does not duplicate public lines', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 390, height: 844});
+  const fixture = await phaseFixture(page);
+  const first = Object.fromEntries(speechRoles.map(role => [role, 'First ' + role]));
+  const second = Object.fromEntries(speechRoles.map(role => [role, 'After reconnect ' + role]));
+  addSpeechGroup(fixture.journal, 1, 'broadcast', first);
+  await fixture.advance();
+  await page.getByRole('button', {name: 'Pause captions'}).click();
+  const before = await messageIdentity(page.locator('#read-speech'));
+  assert.equal(before.role, 'SPECTRA');
+  fixture.disconnect(true);
+  await page.clock.runFor(600);
+  await page.locator('#connection').filter({hasText: 'Reconnecting'}).waitFor();
+  addSpeechGroup(fixture.journal, 2, 'negotiate', second);
+  fixture.disconnect(false);
+  await fixture.advance();
+  assert.equal(await page.locator('#transcript article').count(), 6);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), first.SPECTRA);
+  assert.deepEqual(await messageIdentity(page.locator('#read-speech')), before);
+  await page.locator('#read-speech').click();
+  const dialog = page.getByRole('dialog', {name: 'Public speech'});
+  const complete = dialog.getByRole('region', {name: 'Complete message'});
+  assert.deepEqual(await messageIdentity(complete), before);
+  await dialog.getByRole('button', {name: 'Jump to latest'}).click();
+  assert.equal(await complete.textContent(), second.FLUX);
+  const latest = await messageIdentity(complete);
+  assert.equal(latest.sourceId, before.sourceId);
+  assert.equal(latest.role, 'FLUX');
+  assert.equal(latest.window, '2');
+  assert.equal(latest.phase, 'negotiate');
+  await dialog.getByRole('button', {name: 'Return to conversation'}).click();
+  fixture.limit(1);
+  await page.clock.runFor(600);
+  fixture.limit(Infinity);
+  await page.clock.runFor(1000);
+  assert.equal(await page.locator('#transcript article').count(), 6);
+  assert.equal(await page.locator('#transcript article[data-seq="' + latest.seq + '"]').count(), 1);
+});
+
+test('blocked storage keeps old attachment groups silent on same-run rewind', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 390, height: 844});
+  const initial = [];
+  for (const window of [1, 2, 3]) {
+    addSpeechGroup(initial, window, 'broadcast', Object.fromEntries(speechRoles.map(role => [role, 'W' + window + ' ' + role])));
+  }
+  await page.route('**/api/status', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    return route.fulfill({response, json: {...body, status: 'running'}});
+  });
+  await page.addInitScript(() => {
+    const get = Storage.prototype.getItem, set = Storage.prototype.setItem;
+    Storage.prototype.getItem = function(key) { if (key.startsWith('parallax-')) throw Error('disabled'); return get.call(this, key); };
+    Storage.prototype.setItem = function(key, value) { if (key.startsWith('parallax-')) throw Error('disabled'); return set.call(this, key, value); };
+    window.attachmentTurns = [];
+    addEventListener('DOMContentLoaded', () => {
+      let previous = '';
+      new MutationObserver(() => {
+        const line = document.querySelector('.bubble.speaking .bubble-message');
+        const seq = line?.dataset.seq || '';
+        if (seq && seq !== previous) window.attachmentTurns.push(Number(seq));
+        previous = seq;
+      }).observe(document.querySelector('#bubbles'), {childList: true, subtree: true, attributes: true});
+    });
+  });
+  const fixture = await phaseFixture(page, initial);
+  assert.equal(await page.locator('#transcript article').count(), 9);
+  await page.clock.runFor(7000);
+  const firstTurns = await page.evaluate(() => window.attachmentTurns);
+  assert.deepEqual(firstTurns, [13, 14, 15], 'Only the latest attached group is presented');
+  fixture.limit(1);
+  await page.clock.runFor(600);
+  await page.locator('#journal-seq').filter({hasText: /^1$/}).waitFor();
+  fixture.limit(Infinity);
+  await page.clock.runFor(7000);
+  assert.equal(await page.locator('#transcript article').count(), 9);
+  assert.deepEqual(await page.evaluate(() => window.attachmentTurns), firstTurns, 'Rewind does not resurrect older groups');
+});
+
+test('docking during a jump keeps an on-screen caption visible without pulling a transcript reader back', {timeout:30000}, async t => {
+  const page = await pageFor(t, await server(t,'reactive'), {width:1280,height:720});
+  const {journal,advance} = await phaseFixture(page);
+  const world = speechWorld([256,640,1024]);
+  journal.push({kind:'state',world});
+  const text = Object.fromEntries(speechRoles.map(role=>[role,'Hold at the edge.']));
+  addSpeechGroup(journal,1,'broadcast',text);
+  await advance();
+  await page.locator('#speech-pause').click();
+  const stage = page.locator('#stage-viewport');
+  assert.equal(await stage.getAttribute('data-speech-docked'),null);
+  await stage.evaluate(el => el.scrollIntoView({block:'start'}));
+  assert.ok(Math.abs((await stage.boundingBox()).y) < 1);
+  const airborne = structuredClone(world);
+  airborne.tick++;
+  Object.assign(airborne.robots.PYRA,{pose:'ascent',grounded:false,y:64,vy:8});
+  journal.push({kind:'state',world:airborne,tick:airborne.tick});
+  await advance();
+  const bubble = page.locator('#stage-viewport[data-speech-docked] .bubble.speaking');
+  assert.ok((await bubble.boundingBox()).y >= 0,'Newly docked text must stay on screen');
+  await page.locator('#transcript').evaluate(el=>el.scrollIntoView({block:'start'}));
+  const previous = await page.evaluate(()=>scrollY);
+  journal.push({kind:'state',world:{...airborne,tick:3},tick:3});
+  await advance();
+  assert.equal(await page.evaluate(()=>scrollY),previous);
+});
+
+test('a failed first recording render preserves the live reader and manual draft', {timeout:45000}, async t => {
+  const page = await pageFor(t, await server(t,'manual'), {width:1280,height:850});
+  const {journal,advance} = await phaseFixture(page);
+  addSpeechGroup(journal,1,'broadcast',Object.fromEntries(speechRoles.map(role=>[role,'Live '+role])));
+  await advance();
+  await page.locator('#speech-pause').click();
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#read-speech').click();
+  const selected = await messageIdentity(page.locator('#speech-reader-text'));
+  await page.evaluate(() => {
+    const input = document.querySelector('#editors input[data-ticks]');
+    input.value = '47';
+    const original = Element.prototype.append;
+    Element.prototype.append = function(...nodes) {
+      if (this.id === 'transcript') {
+        Element.prototype.append = original;
+        throw Error('Injected initial rendering failure');
+      }
+      return original.apply(this,nodes);
+    };
+  });
+  const buffer = Buffer.from([{kind:'dialogue',phase:'broadcast',role:'PYRA',text:'Replacement'},
+    {kind:'match',mode:'reactive'}].map((r,i)=>JSON.stringify({...r,window:1,seq:i+1,tick:0,run_id:'other'})).join('\n'));
+  await page.locator('#replay-file').setInputFiles({name:'replacement.jsonl',mimeType:'application/x-ndjson',buffer});
+  await page.waitForFunction(()=>document.querySelector('#replay-feedback').textContent.includes('previous viewer'));
+  await advance();
+  assert.deepEqual(await messageIdentity(page.locator('#speech-reader-text')),selected);
+  assert.equal(await page.locator('#editors input[data-ticks]').first().inputValue(),'47');
+  assert.equal(await page.locator('#transcript article').count(),3);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(),'Live SPECTRA');
+});
+
+test('a live render failure retains the selected reader and pending captions on recovery', {timeout: 45000}, async t => {
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 390, height: 844});
+  const {journal, advance} = await phaseFixture(page);
+  const first = Object.fromEntries(speechRoles.map(role => [role, 'First ' + role]));
+  const second = Object.fromEntries(speechRoles.map(role => [role, 'Second ' + role]));
+  addSpeechGroup(journal, 1, 'broadcast', first);
+  await advance();
+  await page.getByRole('button', {name: 'Pause captions'}).click();
+  await page.getByRole('button', {name: 'Read current speech'}).click();
+  const dialog = page.getByRole('dialog', {name: 'Public speech'});
+  const complete = dialog.getByRole('region', {name: 'Complete message'});
+  const selected = await messageIdentity(complete);
+  await page.evaluate(() => {
+    window.renderFailureInjected = false;
+    const append = Element.prototype.append;
+    Element.prototype.append = function(...nodes) {
+      if (this.id === 'transcript') {
+        Element.prototype.append = append;
+        window.renderFailureInjected = true;
+        throw Error('Injected live rendering failure');
+      }
+      return append.apply(this, nodes);
+    };
+  });
+  addSpeechGroup(journal, 2, 'broadcast', second);
+  await page.clock.runFor(600);
+  assert.equal(await page.evaluate(() => window.renderFailureInjected), true);
+  await page.clock.runFor(1500);
+  await page.locator('#journal-seq').filter({hasText: new RegExp('^' + journal.length + '$')}).waitFor();
+  assert.equal(await page.locator('#transcript article').count(), 6);
+  assert.ok(await dialog.isVisible());
+  assert.equal(await complete.textContent(), first.SPECTRA);
+  assert.deepEqual(await messageIdentity(complete), selected);
+  await dialog.getByRole('button', {name: 'Return to conversation'}).click();
+  for (const text of [first.PYRA, first.FLUX, second.SPECTRA]) {
+    await page.getByRole('button', {name: 'Next caption'}).click();
+    assert.equal(await page.locator('.bubble.speaking .bubble-message').textContent(), text);
+  }
+});
+
+test('recording replacement gives a fresh source while failure and seek retain it', {timeout: 60000}, async t => {
+  const recording = await genuinePublicRecording();
+  const origin = await server(t, 'reactive');
+  const page = await pageFor(t, origin, {width: 390, height: 844});
+  await page.clock.install();
+  await page.locator('.recording-picker summary').click();
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.locator('#replay-controls:visible').waitFor();
+  const index = recording.rows.findIndex(row => row.kind === 'dialogue');
+  const first = recording.rows[index];
+  assert.ok(first);
+  const seek = async position => {
+    await page.locator('#replay-position').fill(String(position));
+    await page.locator('#replay-position').dispatchEvent('input');
+  };
+  await seek(index + 1);
+  assert.equal(await page.locator('.bubble.speaking').count(), 0, 'Seek rebuilds silently');
+  await page.getByRole('button', {name: 'Read latest'}).click();
+  const dialog = page.getByRole('dialog', {name: 'Public speech'});
+  const complete = dialog.getByRole('region', {name: 'Complete message'});
+  assert.equal(await complete.textContent(), first.text);
+  const original = await messageIdentity(complete);
+  assert.equal(original.seq, String(first.seq));
+  assert.equal(original.role, first.role);
+  assert.equal(original.window, String(first.window));
+  assert.equal(original.phase, first.phase);
+  await page.locator('#replay-file').setInputFiles({name: 'invalid.jsonl', mimeType: 'application/x-ndjson',
+    buffer: Buffer.from('{"kind":"role_observation","data":{"hud":"PRIVATE"}}')});
+  await page.locator('#replay-feedback').filter({hasText: /ordered public events/}).waitFor();
+  assert.ok(await dialog.isVisible());
+  assert.deepEqual(await messageIdentity(complete), original, 'Failed replacement preserves the reader');
+  assert.doesNotMatch(await page.locator('body').textContent(), /PRIVATE/);
+  await page.locator('#replay-file').setInputFiles(recording.file);
+  await page.locator('#replay-feedback').filter({hasText: /Loaded public events/}).waitFor();
+  assert.equal(await dialog.isVisible(), false, 'Successful replacement clears the old selection');
+  await seek(index + 1);
+  const row = page.locator('#transcript article').first();
+  const replacement = await messageIdentity(row);
+  assert.notEqual(replacement.sourceId, original.sourceId);
+  for (const key of ['viewerSession', 'runId', 'seq', 'role', 'window', 'phase']) assert.equal(replacement[key], original[key]);
+  await seek(index + 2);
+  await seek(index + 1);
+  assert.deepEqual(await messageIdentity(page.locator('#transcript article').first()), replacement,
+    'Seeking retains the recording instance');
+  assert.equal(await page.locator('.bubble.speaking').count(), 0);
+});
 
 test('inference presentation follows public readiness, stays active, and does not repeat speech after reconnect',
   {timeout: 45000}, async t => {
@@ -1444,12 +1875,29 @@ test('opening a recording ignores a failed live poll already in flight', {timeou
 test('motion preference leaves complete offline simulation, collisions, and sampled player inputs identical',
   {timeout: 90000}, async t => {
     const directory = await mkdtemp(join(output, 'motion-comparison-'));
-    const paths = [join(directory, 'animated'), join(directory, 'reduced')];
+    const paths = ['animated', 'reduced', 'disconnected'].map(label => join(directory, label));
     const origins = await Promise.all(paths.map(path => server(t, 'reactive-audit', '--adaptive', '--discussion', 'every', '--out', path)));
-    const pages = await Promise.all(origins.map((origin, index) =>
+    const pages = await Promise.all(origins.slice(0, 2).map((origin, index) =>
       pageFor(t, origin, {width: 1280, height: 850}, index ? 'reduce' : 'no-preference')));
+    // The control run never opens the spectator, requests events or renders a frame.
+    const control = origins[2];
+    const status = async () => {
+      const response = await fetch(control + 'api/status');
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const {token, run_id} = await status();
+    const started = await fetch(control + 'api/start', {method:'POST', body:JSON.stringify({run_id}),
+      headers:{'X-Relay-Token':token, 'Content-Type':'application/json'}});
+    assert.ok(started.ok, 'Offline control started');
+    await started.json();
     await Promise.all(pages.map(page => page.locator('#start:enabled').click()));
     await Promise.all(pages.map(page => page.locator('#result:visible').filter({hasText: 'Checkpoint complete'}).waitFor({timeout: 60000})));
+    const deadline = Date.now() + 15000;
+    while ((await status()).status !== 'ended') {
+      assert.ok(Date.now() < deadline, 'Offline control finished');
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
     const lines = async (path, file) => (await readFile(join(path, file), 'utf8')).trim().split('\n').map(JSON.parse);
     const recordings = await Promise.all(paths.map(async path => {
       const simulation = (await lines(path, 'simulation.jsonl')).map(({run_id, ...record}) => record);
@@ -1470,7 +1918,9 @@ test('motion preference leaves complete offline simulation, collisions, and samp
         .map(({tick, window, data}) => ({tick, window, data}));
       const dialogue = journal.filter(event => event.kind === 'dialogue')
         .map(({run_id, seq, wall_seconds, ...event}) => event);
-      return {simulation, collisions, observations, requests, privateNotes, dialogue,
+      const decisions = journal.filter(event => event.kind === 'window_started')
+        .map(({run_id, seq, wall_seconds, ...event}) => event);
+      return {simulation, collisions, observations, requests, privateNotes, dialogue, decisions,
         result: {completed: result.completed, stop_reason: result.stop_reason, tick: result.tick, world: result.world}};
     }));
     assert.ok(recordings[0].collisions.length > 0 && recordings[0].observations.length > 0);
@@ -1478,9 +1928,12 @@ test('motion preference leaves complete offline simulation, collisions, and samp
     assert.ok(recordings[0].requests.some(request => request.phase === 'commit' && request.has_public_votes),
       'The compared inputs include released public vote context');
     assert.ok(recordings[0].collisions.some(event => event.event_kind === 'landing'));
-    for (const field of ['simulation', 'collisions', 'observations', 'requests', 'privateNotes', 'dialogue', 'result']) {
-      assert.ok(JSON.stringify(recordings[0][field]) === JSON.stringify(recordings[1][field]),
-        `${field} differs between animated and reduced-motion spectators`);
+    assert.ok(recordings[0].decisions.length);
+    for (const field of ['simulation', 'collisions', 'observations', 'requests', 'privateNotes', 'dialogue', 'decisions', 'result']) {
+      for (const other of recordings.slice(1)) {
+        assert.ok(JSON.stringify(recordings[0][field]) === JSON.stringify(other[field]),
+          `${field} differs across animated, reduced-motion and disconnected runs`);
+      }
     }
     const recorded = await lines(paths[0], 'events.jsonl');
     const readyIndex = recorded.findIndex(event => event.kind === 'ready' && event.phase === 'broadcast');
@@ -1541,16 +1994,27 @@ test('F1 pausing a real recording holds the current conversation', {timeout: 600
   const sample = () => page.evaluate(() => ({position: document.querySelector('#replay-label').textContent,
     speaker: document.querySelector('.bubble.speaking')?.dataset.bubble,
     text: document.querySelector('.bubble.speaking .bubble-message')?.textContent,
+    seq: document.querySelector('.bubble.speaking .bubble-message')?.dataset.seq,
     scroll: document.querySelector('.bubble.speaking .bubble-message')?.scrollTop}));
   const before = await sample();
   await advanceReplayClock(page, 9000, 'paused recording');
   const after = await sample();
   assert.deepEqual(after, before, 'Pausing must hold the active released line and its reading position');
+  await page.evaluate(() => {
+    window.postPauseTurns = [];
+    let previous = document.querySelector('.bubble.speaking .bubble-message')?.dataset.seq || '';
+    new MutationObserver(() => {
+      const seq = document.querySelector('.bubble.speaking .bubble-message')?.dataset.seq || '';
+      if (seq && seq !== previous) window.postPauseTurns.push(Number(seq));
+      previous = seq;
+    }).observe(document.querySelector('#bubbles'), {childList: true, subtree: true, attributes: true});
+  });
   await page.getByRole('button', {name: 'Play recording'}).click();
   await advanceReplayClock(page, 500, 'resumed reading');
-  assert.equal((await sample()).speaker, before.speaker, 'The remaining reading time survives the pause');
+  assert.equal((await sample()).seq, before.seq, 'The remaining reading time survives the pause');
   await advanceReplayClock(page, 10000, 'next released line');
-  assert.notEqual((await sample()).speaker, before.speaker, 'The next queued message eventually appears');
+  assert.ok((await page.evaluate(() => window.postPauseTurns)).some(seq => seq > Number(before.seq)),
+    'A later queued message is presented after resuming');
 });
 
 test('F3 a cursor rebuild does not redeliver an accessibility announcement', {timeout: 60000}, async t => {
@@ -1771,7 +2235,7 @@ test('F4 replay scheduler holds a recovered ten-second barrier through pause and
   assert.equal(await page.locator('#transcript article').count(), 1);
 });
 
-test('F1 replay pause preserves manual and reduced-motion speech preferences', {timeout: 60000}, async t => {
+test('F1 replay pause preserves explicit hold while reduced motion still advances', {timeout: 60000}, async t => {
   const recording = await genuinePublicRecording();
   for (const motion of ['manual', 'reduce']) {
     const origin = await server(t, 'reactive');
@@ -1779,19 +2243,26 @@ test('F1 replay pause preserves manual and reduced-motion speech preferences', {
     await page.clock.install();
     await page.locator('.recording-picker summary').click();
     await page.locator('#replay-file').setInputFiles(recording.file);
-    if (motion === 'manual') await page.getByRole('button', {name: 'Pause scrolling'}).click();
     await page.getByRole('button', {name: 'Play recording'}).click();
     const first = recording.rows.find(row => row.kind === 'dialogue');
     await advanceReplayClock(page, Math.ceil(first.wall_seconds * 1000 + 300), motion + ' first released dialogue');
     const speaking = page.locator('.bubble.speaking');
     await speaking.waitFor();
+    if (motion === 'manual') await page.getByRole('button', {name: 'Pause captions'}).click();
     const text = await speaking.textContent();
     await page.getByRole('button', {name: 'Pause recording'}).click();
     await advanceReplayClock(page, 9000, motion + ' paused recording');
+    assert.equal(await page.locator('.bubble.speaking').textContent(), text, 'Recording pause freezes the active caption');
     await page.getByRole('button', {name: 'Play recording'}).click();
     await advanceReplayClock(page, 9000, motion + ' resumed recording');
-    assert.equal(await page.locator('.bubble.speaking').textContent(), text, motion + ' speech preference must stay paused');
-    assert.equal(await page.getByRole('button', {name: 'Resume scrolling'}).count(), 1);
+    if (motion === 'manual') {
+      assert.equal(await page.locator('.bubble.speaking').textContent(), text, 'Explicit caption hold survives replay resume');
+      assert.equal(await page.getByRole('button', {name: 'Resume captions'}).count(), 1);
+    } else {
+      const current = await page.locator('.bubble.speaking').allTextContents();
+      assert.ok(current.length === 0 || current[0] !== text, 'Reduced motion does not implicitly hold captions');
+      assert.equal(await page.getByRole('button', {name: 'Pause captions'}).count(), 1);
+    }
   }
 });
 
@@ -1883,7 +2354,7 @@ test('F8 collision-aware cues fit actual rooms, viewports, cameras, text and mot
   await page.locator('#stage-viewport').screenshot({path: join(output, 'remediation-F8-reduced.png')});
 });
 
-test('F1 every released recorded line plays once in order and the recording can replay at the end', {timeout: 60000}, async t => {
+test('F1 every released recorded line is presented in order and the recording can replay at the end', {timeout: 60000}, async t => {
   const recording = await genuinePublicRecording();
   const origin = await server(t, 'reactive');
   const page = await pageFor(t, origin, {width: 1280, height: 850});
@@ -1891,25 +2362,43 @@ test('F1 every released recorded line plays once in order and the recording can 
   await page.locator('.recording-picker summary').click();
   await page.locator('#replay-file').setInputFiles(recording.file);
   await page.evaluate(() => {
-    window.spoken = [];
+    window.presented = [];
+    window.stageTurns = [];
     let previous = '';
-    new MutationObserver(() => {
-      const bubble = document.querySelector('.bubble.speaking');
-      const line = bubble ? bubble.dataset.bubble + ':' + bubble.querySelector('.bubble-message').textContent : '';
-      if (line && line !== previous) window.spoken.push(line);
-      previous = line;
-    }).observe(document.querySelector('#bubbles'), {subtree: true, childList: true, attributes: true});
+    const seen = new Set();
+    const record = () => {
+      const active = document.querySelector('.bubble.speaking .bubble-message')?.dataset.seq || '';
+      if (active && active !== previous) window.stageTurns.push(Number(active));
+      previous = active;
+      const entries = [...document.querySelectorAll('#caption-history .caption-history-entry'),
+        ...document.querySelectorAll('.bubble.speaking .bubble-message')];
+      for (const node of entries) {
+        const seq = Number(node.dataset.seq);
+        if (seq && !seen.has(seq)) { seen.add(seq); window.presented.push(seq); }
+      }
+    };
+    const observer = new MutationObserver(record);
+    observer.observe(document.querySelector('#bubbles'), {subtree: true, childList: true, attributes: true});
+    observer.observe(document.querySelector('#caption-history'), {subtree: true, childList: true, attributes: true});
   });
   await page.getByRole('button', {name: 'Play recording'}).click();
   await page.clock.runFor(180000);
-  const expected = recording.rows.filter(row => row.kind === 'dialogue').map(row => row.role + ':' + row.text);
+  const expected = recording.rows.filter(row => row.kind === 'dialogue').map(row => row.seq);
   assert.ok(expected.length >= 3);
-  assert.deepEqual(await page.evaluate(() => window.spoken), expected);
+  assert.deepEqual(await page.evaluate(() => window.presented), expected,
+    'Every released line appears on stage or in catch-up history in journal order');
+  const turns = await page.evaluate(() => window.stageTurns);
+  assert.equal(new Set(turns).size, turns.length, 'No released line gets a duplicate stage turn');
+  assert.deepEqual(turns, expected.filter(seq => turns.includes(seq)), 'Stage turns stay in journal order');
+  const historySequences = await page.locator('#caption-history .caption-history-entry')
+    .evaluateAll(nodes => nodes.map(node => node.dataset.seq));
+  assert.equal(new Set(historySequences).size, historySequences.length, 'No catch-up history entry is duplicated');
+  assert.deepEqual(await page.locator('#transcript article').evaluateAll(rows => rows.map(row => Number(row.dataset.seq))), expected);
   assert.equal(await page.locator('#result').isVisible(), true);
   await page.getByRole('button', {name: 'Play recording'}).click();
   const first = recording.rows.find(row => row.kind === 'dialogue');
   await page.clock.runFor(Math.ceil(first.wall_seconds * 1000 + 300));
-  assert.equal((await page.evaluate(() => window.spoken)).at(-1), expected[0]);
+  assert.equal(await page.locator('.bubble.speaking .bubble-message').getAttribute('data-seq'), String(expected[0]));
 });
 
 test('F5 stale manual readiness cannot seal a newer open slot', {timeout: 45000}, async t => {
@@ -2610,6 +3099,11 @@ test('Follow-up 1 reconnect announces a conversation completed after attachment'
   assert.ok(group.every(line => announcement.includes(line.text)));
   assert.ok(announcement.indexOf(group[0].text) < announcement.indexOf(group[1].text));
   assert.equal(await page.locator('#transcript article').count(), 2);
+  // Finish both original turns before this completed-conversation rewind.
+  // The separate held-caption rewind test covers preserving in-flight lines.
+  await page.waitForFunction(() => window.followupVisual.length >= 2 &&
+    !document.querySelector('.bubble.speaking'));
+  assert.deepEqual(await page.evaluate(() => window.followupVisual),group.map(row => row.text));
   through = group[0].seq - 1;
   await page.locator('#journal-seq').filter({hasText: new RegExp('^' + through + '$')}).waitFor();
   const visualBefore = await page.evaluate(() => window.followupVisual.length);
@@ -2884,3 +3378,213 @@ for (const [name, sparse, reverse] of [
       await writeFile(join(output, name + '.json'), JSON.stringify({impact, moving, recovery, resumed}, null, 2));
     });
 }
+
+// Public imported fixtures isolate visual attention from player intent and real-time polling.
+test('Phase 4 listener handoffs follow the active caption and yield to movement', {timeout:60000}, async t => {
+  const page = await pageFor(t, await server(t,'reactive'), {width:1280, height:850});
+  await page.locator('#connection').filter({hasText:/^Connected$/}).waitFor();
+  const start = new Date('2026-01-01T00:00:00Z');
+  await page.clock.install({time:start});
+  await page.clock.pauseAt(new Date(+start + 1000));
+  await page.locator('.recording-picker summary').click();
+  const play = async rows => {
+    const buffer = Buffer.from(rows.map((event, i) => JSON.stringify({
+      tick:0, window:1, wall_seconds:0, ...event, run_id:'attention', seq:i+1,
+    })).join('\n'));
+    await page.locator('#replay-file').setInputFiles({name:'look.jsonl', mimeType:'application/x-ndjson', buffer});
+    await page.waitForFunction(() => document.querySelector('#replay-position').value === '1' &&
+      document.querySelector('#replay-feedback').textContent.startsWith('Loaded public'));
+    if (rows[0].movement) await page.evaluate(() => Promise.all(['spectra', 'pyra', 'flux'].map(role => {
+      const sheet = new Image();
+      sheet.src = '/art/animations/sheets/' + role + '-motion.png';
+      return sheet.decode();
+    })));
+    await page.evaluate(() => document.querySelector('#replay-play').click());
+  };
+  const actors = () => page.locator('[data-robot]').evaluateAll(nodes => Object.fromEntries(nodes.map(el => {
+    const {robot,attention,gaze,speaking,acknowledging,motion,x,y} = el.dataset;
+    const art = el.querySelector('.robot-art');
+    const direction = Math.sign(new DOMMatrix(getComputedStyle(art).transform).a);
+    return [robot,{attention,gaze,speaking,acknowledging,motion,direction,x,y}];
+  })));
+  const discussion = speechRoles.map(role => ({kind:'dialogue', role, text:'Ready.', phase:'broadcast', wall_seconds:.1}));
+  const poses = {SPECTRA:'optical', PYRA:'posture', FLUX:'antenna'};
+  for (const positions of [[512,1280,2048],[2048,1280,512]]) {
+    await play([{kind:'match',mode:'reactive'}, {kind:'state', world:speechWorld(positions)}, ...discussion]);
+    await page.clock.runFor(100);
+    for (const [index,speaker] of speechRoles.entries()) {
+      await page.clock.runFor(250);
+      const cast = await actors();
+      assert.equal(await page.locator('#match-speaker').textContent(),speaker);
+      assert.deepEqual(speechRoles.filter(r => cast[r].speaking === 'true'),[speaker]);
+      for (const [i,listener] of speechRoles.entries()) {
+        if (listener === speaker) continue;
+        const direction = Math.sign(positions[index] - positions[i]);
+        assert.equal(cast[listener].attention,'speaker');
+        assert.equal(cast[listener].gaze,direction < 0 ? 'left' : 'right');
+        assert.equal(cast[listener].direction,direction);
+        assert.equal(cast[listener].acknowledging,poses[listener]);
+      }
+      await page.clock.runFor(1750);
+    }
+    await page.clock.runFor(300);
+    for (const actor of Object.values(await actors())) {
+      assert.equal(actor.attention,'forward');
+      assert.ok(!actor.acknowledging);
+    }
+  }
+  await page.setViewportSize({width:390,height:844});
+  for (const edge of [0,3072]) {
+    await play([{kind:'match',mode:'reactive'}, {kind:'state',world:speechWorld([edge,edge,edge])}, ...discussion]);
+    await page.clock.runFor(2390);
+    assert.equal(await page.locator('#match-speaker').textContent(),'PYRA');
+    const badges = await page.locator('.attention-mark:visible').evaluateAll(nodes => nodes.map(node => {
+      const {left,right,top,bottom} = node.getBoundingClientRect();
+      return {text:node.textContent,left,right,top,bottom};
+    }));
+    for (const role of speechRoles) assert.ok(badges.some(b=>b.text.includes(role)),role + ' at ' + edge);
+    for (const [i,b] of badges.entries()) {
+      assert.ok(b.left >= 0 && b.right <= 390);
+      for (const other of badges.slice(i+1)) assert.ok(b.right <= other.left || other.right <= b.left ||
+        b.bottom <= other.top || other.bottom <= b.top,JSON.stringify(badges));
+    }
+  }
+  await page.setViewportSize({width:1280,height:850});
+  const aligned = speechWorld([512,512,512]);
+  aligned.robots.PYRA.y = 256;
+  await play([{kind:'match',mode:'reactive'}, {kind:'state',world:aligned}, ...discussion]);
+  await page.clock.runFor(360);
+  const initial = await actors();
+  assert.equal(initial.PYRA.gaze,'down');
+  assert.equal(initial.FLUX.gaze,'neutral');
+  await page.clock.runFor(2000);
+  assert.equal((await actors()).SPECTRA.gaze,'up');
+
+  const landing = reviewLandingRecording(false).split('\n').map(JSON.parse);
+  const resting = speechWorld([512,1024,1536]);
+  for (const robot of Object.values(resting.robots)) robot.motion = 'WAIT';
+  await play([landing[0], discussion[0], ...landing.slice(1),
+    {kind:'state',tick:60,wall_seconds:1.2,world:{...resting,tick:60}}]);
+  await page.clock.runFor(268);
+  const interrupted = (await actors()).PYRA;
+  assert.equal(interrupted.motion,'land',JSON.stringify(interrupted));
+  assert.equal(interrupted.x,'632');
+  assert.equal(interrupted.y,'0');
+  assert.equal(interrupted.direction,1);
+  assert.ok(!interrupted.acknowledging);
+  await page.clock.runFor(1250);
+  const returned = (await actors()).PYRA;
+  assert.equal(returned.gaze,'left');
+  assert.ok(!returned.acknowledging, 'No replay of a missed acknowledgment');
+
+  // Both motor operations can arrive after a same-tick idle WAIT sample.
+  // Public contacts must keep the operators facing the machine for the effect.
+  const controls = speechWorld([256,768,1024]);
+  for (const actor of Object.values(controls.robots)) actor.motion = 'WAIT';
+  const operations = ['vented','rerouted'].map((event_kind,i) => ({
+    kind:'consequence', event_kind, role:speechRoles[i+1], text:'Motor contact.',
+    ...controls.robots[speechRoles[i+1]],tick:1,wall_seconds:.4,
+  }));
+  await play([landing[0],{kind:'state',tick:1,world:controls},discussion[0],...operations]);
+  await page.clock.runFor(350);
+  const before = await actors();
+  for (const role of ['PYRA','FLUX']) assert.equal(before[role].gaze,'left');
+  await page.clock.runFor(180);
+  const operating = await actors();
+  for (const role of ['PYRA','FLUX']) {
+    assert.equal(operating[role].direction,1);
+    assert.equal(operating[role].attention,'forward');
+    assert.equal(operating[role].x,before[role].x);
+    assert.equal(operating[role].y,before[role].y);
+    assert.ok(!operating[role].acknowledging);
+  }
+  await page.clock.runFor(950);
+  const idle = await actors();
+  for (const role of ['PYRA','FLUX']) {
+    assert.equal(idle[role].gaze,'left');
+    assert.ok(!idle[role].acknowledging);
+  }
+
+  // Give a moving speaker both sides of a listener and cross the neutral band.
+  // Then interrupt PYRA with busy poses, comparing the actual mark and art transform.
+  const samples = [
+    [512,{}],[992,{}],[1056,{}],[1536,{}],
+    [512,{motion:'WALK',pose:'walk',vx:8}], [512,{motion:'RUN',pose:'walk',vx:16}],
+    [512,{motion:'BRAKE',vx:12}], [512,{motion:'WAIT',vx:11}],
+    [512,{motion:'RUN',vx:0}], [512,{motion:'REROUTE'}],
+    [512,{motion:'RUN',pose:'ascent',grounded:false,y:32,vy:8}], [512,{}],
+  ];
+  const events = samples.map(([x,pose],i) => {
+    const world = speechWorld([x,1024,2048]);
+    world.tick = i+1;
+    Object.assign(world.robots.PYRA,{motion:'WAIT'},pose);
+    if (i>0 && i<4) Object.assign(world.robots.SPECTRA,{motion:'RUN',vx:16,pose:'walk'});
+    return {kind:'state',world,tick:world.tick,wall_seconds:i/8};
+  });
+  await play([landing[0],events[0],discussion[0],...events.slice(1)]);
+  for (const [i,[,pose]] of samples.entries()) {
+    await page.clock.runFor(i === 0 ? 115 : 125);
+    const subject = (await actors()).PYRA;
+    if (i < 4) {
+      assert.equal(subject.gaze,['left','neutral','neutral','right'][i]);
+    } else if (i < samples.length-1) {
+      assert.equal(subject.attention,'forward',JSON.stringify(subject));
+      assert.equal(subject.direction,1);
+      assert.equal(subject.x,'1024');
+      assert.equal(subject.y,String(pose.y ?? 0));
+      assert.ok(!subject.acknowledging);
+    } else {
+      assert.equal(subject.gaze,'left');
+      assert.ok(!subject.acknowledging);
+    }
+  }
+});
+
+test('Phase 4 announces a new release in the exposed live region inside the reader', {timeout:30000}, async t => {
+  const page = await pageFor(t, await server(t,'reactive'), {width:390,height:844});
+  await page.locator('#connection').filter({hasText:/^Connected$/}).waitFor();
+  const start = new Date('2026-01-01T00:00:00Z');
+  await page.clock.install({time:start});
+  await page.clock.pauseAt(new Date(+start + 1000));
+  await page.locator('.recording-picker summary').click();
+  const rows = [{kind:'match',mode:'reactive'}, {kind:'state',world:speechWorld([512,768,1024])}];
+  for (const [index,role] of speechRoles.entries()) {
+    const phase = {window:index+1,phase:'broadcast',wall_seconds:index+.1};
+    rows.push({...phase,kind:'phase_open'},{...phase,kind:'dialogue',role,text:'Signal ' + index},
+      {...phase,kind:'phase_closed'});
+  }
+  const buffer = Buffer.from(rows.map((row,i) => JSON.stringify({seq:i+1,run_id:'accessible',window:0,
+    tick:0,wall_seconds:0,...row})).join('\n'));
+  await page.locator('#replay-file').setInputFiles({name:'signals.jsonl',mimeType:'application/x-ndjson',buffer});
+  await page.locator('#replay-feedback').filter({hasText:'Loaded public'}).waitFor();
+  const cdp = await page.context().newCDPSession(page);
+  const exposed = async selector => {
+    const {root} = await cdp.send('DOM.getDocument');
+    const {nodeId} = await cdp.send('DOM.querySelector',{nodeId:root.nodeId,selector});
+    const {nodes} = await cdp.send('Accessibility.getPartialAXTree',{nodeId,fetchRelatives:false});
+    assert.equal(nodes[0].ignored,false,selector);
+    assert.equal(nodes[0].properties.find(p => p.name === 'live')?.value.value,'polite');
+  };
+  await page.evaluate(() => {
+    window.deliveries = [];
+    for (const id of ['announcements','reader-announcements']) {
+      const region = document.getElementById(id);
+      new MutationObserver(() => {
+        if (region.textContent) window.deliveries.push([id,region.textContent.match(/Signal \d/)?.[0]]);
+      }).observe(region,{childList:true,subtree:true,characterData:true});
+    }
+    document.querySelector('#replay-play').click();
+  });
+  await page.clock.runFor(350);
+  await exposed('#announcements');
+  await page.locator('#read-speech').click();
+  await page.clock.runFor(1000);
+  await exposed('#reader-announcements');
+  assert.equal(await page.locator('#speech-reader-text').textContent(),'Signal 0');
+  await page.keyboard.press('Escape');
+  await page.clock.runFor(1200);
+  await exposed('#announcements');
+  assert.deepEqual(await page.evaluate(() => window.deliveries),[
+    ['announcements','Signal 0'],['reader-announcements','Signal 1'],['announcements','Signal 2'],
+  ]);
+});
